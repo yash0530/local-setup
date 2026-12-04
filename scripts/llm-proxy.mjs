@@ -352,6 +352,22 @@ function blocksToText(content) {
     .join("\n");
 }
 
+/** Serialize tool_result content, preserving deferred-tool `tool_reference` blocks. */
+function toolResultToText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((b) => {
+      if (!b || typeof b !== "object") return "";
+      if (b.type === "text") return b.text || "";
+      if (b.type === "tool_reference") return `[loaded tool: ${b.tool_name || b.name || "unknown"}]`;
+      if (b.type === "image") return "[image omitted]";
+      return JSON.stringify(b);
+    })
+    .filter(Boolean)
+    .join("\n");
+}
+
 /**
  * Remove content that changes every turn from the system prompt.
  *
@@ -400,8 +416,16 @@ function convertMessages(anthropicMessages, systemText) {
 
     if (msg.role === "assistant") {
       const text = blocksToText(content);
+      const thinking = content
+        .filter((b) => b.type === "thinking" && typeof b.thinking === "string")
+        .map((b) => b.thinking)
+        .join("\n")
+        .trim();
       const toolUses = content.filter((b) => b.type === "tool_use");
       const m = { role: "assistant", content: text || null };
+      if (MODEL_FAMILY === "qwen4" && thinking) {
+        m.reasoning_content = thinking;
+      }
       if (toolUses.length) {
         m.tool_calls = toolUses.map((t) => ({
           id: t.id,
@@ -409,8 +433,8 @@ function convertMessages(anthropicMessages, systemText) {
           function: { name: t.name, arguments: JSON.stringify(t.input ?? {}) },
         }));
       }
-      // Skip assistant turns that carried only stripped blocks (e.g. thinking).
-      if (m.content || m.tool_calls) out.push(m);
+      // Skip assistant turns that carried only empty/stripped blocks.
+      if (m.content || m.reasoning_content || m.tool_calls) out.push(m);
       continue;
     }
 
@@ -418,7 +442,7 @@ function convertMessages(anthropicMessages, systemText) {
     // precede whatever plain text accompanied them.
     const toolResults = content.filter((b) => b.type === "tool_result");
     for (const tr of toolResults) {
-      let body = typeof tr.content === "string" ? tr.content : blocksToText(tr.content);
+      let body = toolResultToText(tr.content);
       if (tr.is_error) body = `ERROR: ${body}`;
       out.push({ role: "tool", tool_call_id: tr.tool_use_id, content: body || "(no output)" });
     }
@@ -573,8 +597,8 @@ async function callUpstream(oaiReq) {
  * upstream round sees exactly what the real API would have shown the model:
  * its own tool call, then the result.
  */
-async function runProxyCalls(calls, messages, assistantText) {
-  messages.push({
+async function runProxyCalls(calls, messages, assistantText, assistantReasoning = "") {
+  const m = {
     role: "assistant",
     content: assistantText || null,
     tool_calls: calls.map((c) => ({
@@ -582,7 +606,11 @@ async function runProxyCalls(calls, messages, assistantText) {
       type: "function",
       function: { name: c.name, arguments: c.args || "{}" },
     })),
-  });
+  };
+  if (MODEL_FAMILY === "qwen4" && assistantReasoning && assistantReasoning.trim()) {
+    m.reasoning_content = assistantReasoning.trim();
+  }
+  messages.push(m);
 
   const done = [];
   for (const c of calls) {
@@ -817,6 +845,7 @@ async function streamAnthropic(oaiReq, proxyTools, res, requestedModel, toolName
     // only classifiable as ours or the harness's — once the round ends.
     const pending = new Map(); // upstream tool index -> { id, name, args }
     let hopText = "";
+    let hopReasoning = "";
     let finish = null;
     let hopIn = 0;
     let hopOut = 0;
@@ -863,8 +892,9 @@ async function streamAnthropic(oaiReq, proxyTools, res, requestedModel, toolName
           hopFirstTok = Date.now();
         }
 
+        if (deltaReasoning) hopReasoning += deltaReasoning;
         // Reasoning arrives in its own field (reasoning_content / reasoning).
-        if (THINK_VIEW !== "off" && deltaReasoning) {
+        if (THINK_VIEW !== "off" && deltaReasoning && (thinkingOpen || deltaReasoning.trim())) {
           if (!thinkingOpen) {
             if (THINK_VIEW === "native") {
               openBlock({ type: "thinking", thinking: "" });
@@ -985,7 +1015,20 @@ async function streamAnthropic(oaiReq, proxyTools, res, requestedModel, toolName
     // and go round again, still inside the same Anthropic message.
     if (ours.length && !theirs.length && hop + 1 <= MAX_PROXY_HOPS) {
       closeOpenBlock();
-      await runProxyCalls(ours, oaiReq.messages, hopText);
+      const done = await runProxyCalls(ours, oaiReq.messages, hopText, hopReasoning);
+      if (THINK_VIEW === "native" && done.length) {
+        openBlock({ type: "thinking", thinking: "" });
+        thinkingOpen = true;
+        emit("content_block_delta", {
+          type: "content_block_delta",
+          index: blockIndex,
+          delta: {
+            type: "thinking_delta",
+            thinking: done.map((d) => `[Executed ${d.name} ${JSON.stringify(d.input)}]\n${d.result}`).join("\n\n") + "\n",
+          },
+        });
+        closeOpenBlock();
+      }
       if (hop + 1 === MAX_PROXY_HOPS) {
         log(`web tool budget (${MAX_PROXY_HOPS} rounds) spent — answering without them`);
         dropProxyTools(oaiReq, proxyTools);
@@ -997,7 +1040,7 @@ async function streamAnthropic(oaiReq, proxyTools, res, requestedModel, toolName
     // here. Anything we ran still gets surfaced as text rather than dropped —
     // the harness round-trips assistant text, so the model sees it next turn.
     if (ours.length) {
-      const done = await runProxyCalls(ours, oaiReq.messages, hopText);
+      const done = await runProxyCalls(ours, oaiReq.messages, hopText, hopReasoning);
       if (!textOpen) {
         openBlock({ type: "text", text: "" });
         textOpen = true;
@@ -1048,6 +1091,7 @@ async function blockingAnthropic(oaiReq, proxyTools, requestedModel, toolNames, 
   let inputTokens = 0;
   let outputTokens = 0;
   const ranHere = [];
+  const ranThinking = [];
 
   for (let hop = 0; ; hop++) {
     const upstream = await callUpstream(oaiReq);
@@ -1062,6 +1106,7 @@ async function blockingAnthropic(oaiReq, proxyTools, requestedModel, toolNames, 
     outputTokens += oai.usage?.completion_tokens ?? 0;
 
     const msg = oai.choices?.[0]?.message || {};
+    const msgReasoning = msg.reasoning_content || msg.reasoning || "";
     const calls = (msg.tool_calls || []).map((tc) => ({
       id: tc.id || `toolu_${randomUUID()}`,
       name: canonicalToolName(tc.function?.name || "", toolNames, toolNameMap),
@@ -1071,12 +1116,13 @@ async function blockingAnthropic(oaiReq, proxyTools, requestedModel, toolNames, 
     const theirs = calls.filter((c) => !(proxyTools.has(c.name) && PROXY_TOOLS[c.name]));
 
     if (ours.length && !theirs.length && hop + 1 <= MAX_PROXY_HOPS) {
-      await runProxyCalls(ours, oaiReq.messages, msg.content || "");
+      const done = await runProxyCalls(ours, oaiReq.messages, msg.content || "", msgReasoning);
+      for (const d of done) ranThinking.push(`[Executed ${d.name} ${JSON.stringify(d.input)}]\n${d.result}`);
       if (hop + 1 === MAX_PROXY_HOPS) dropProxyTools(oaiReq, proxyTools);
       continue;
     }
     if (ours.length) {
-      const done = await runProxyCalls(ours, oaiReq.messages, msg.content || "");
+      const done = await runProxyCalls(ours, oaiReq.messages, msg.content || "", msgReasoning);
       for (const d of done) ranHere.push(`[${d.name} ${JSON.stringify(d.input)}]\n${d.result}`);
     }
 
@@ -1085,6 +1131,9 @@ async function blockingAnthropic(oaiReq, proxyTools, requestedModel, toolNames, 
     out.content = out.content.filter(
       (b) => !(b.type === "tool_use" && proxyTools.has(b.name) && PROXY_TOOLS[b.name]),
     );
+    if (THINK_VIEW === "native" && ranThinking.length) {
+      out.content.unshift({ type: "thinking", thinking: ranThinking.join("\n\n"), signature: "local" });
+    }
     if (ranHere.length) out.content.push({ type: "text", text: ranHere.join("\n\n") });
     if (!out.content.length) out.content.push({ type: "text", text: "" });
     out.stop_reason = theirs.length ? "tool_use" : out.stop_reason === "tool_use" ? "end_turn" : out.stop_reason;
