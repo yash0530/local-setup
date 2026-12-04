@@ -1,11 +1,7 @@
 #!/usr/bin/env bash
-# llm-serve — start/stop the local LLM stack (oMLX / LM Studio Splash + Anthropic proxy).
+# llm-serve — start/stop the local Qwen4 LLM stack (oMLX v0.8.5 + Anthropic proxy).
 #
-#   llm-serve start [ornith35|inkling2|daisyrose27|splash4]
-#     ornith35     Ornith-1.5-35B-A3B oQ4e-mtp on oMLX v0.8.1 + MTP (default)
-#     inkling2     Thinking Machines Inkling-2-Mini oQ3e-mtp on oMLX + DSpark (TF32=0)
-#     daisyrose27  DaisyRose-27B (pure-RL Qwen 3.8) oQ4e-mtp on oMLX + MTP
-#     splash4      incoai/Qwen3.8-27B-Splash (4-bit + DFlash2) on LM Studio Splash
+#   llm-serve start [qwen4]     Qwen4-35B-A3B oQ6e-mtp on oMLX v0.8.5 + MTP + SSD-PLE (default)
 #   llm-serve stop              stop everything
 #   llm-serve status            what's running, and whether it answers
 #   llm-serve restart [model]   stop then start
@@ -28,6 +24,7 @@ FAMILY_FILE="${STATE_DIR}/family"
 CTX_FILE="${STATE_DIR}/ctx"
 TEMP_FILE="${STATE_DIR}/temp"
 TOP_P_FILE="${STATE_DIR}/top_p"
+TOP_K_FILE="${STATE_DIR}/top_k"
 
 SERVER_LOG="${LOG_DIR}/server.log"
 PROXY_LOG="${LOG_DIR}/proxy.log"
@@ -41,53 +38,42 @@ LLAMA_PORT="${LLAMA_PORT:-8089}"
 PROXY_PORT="${PROXY_PORT:-8790}"
 
 # --- model registry ------------------------------------------------------------
-MODEL_ALIASES="ornith35 inkling2 daisyrose27 splash4"
-DEFAULT_MODEL="ornith35"
+MODEL_ALIASES="qwen4"
+DEFAULT_MODEL="qwen4"
 
 canonical_model() {
   case "$(echo "${1:-}" | tr 'A-Z' 'a-z')" in
-    "" ) echo "$DEFAULT_MODEL" ;;
-    ornith35|ornith|ornith_35b|ornith-35b)       echo "ornith35" ;;
-    inkling2|inkling2_mini|inkling|inkling2-oq3e) echo "inkling2" ;;
-    daisyrose27|daisyrose|daisyrose_27b|daisyrose-27b) echo "daisyrose27" ;;
-    splash4|qwen38_27|qwen38_27b)                echo "splash4" ;;
+    ""|qwen4|qwen4_35b|qwen4-35b|qwen4_35b_a3b|qwen|local) echo "qwen4" ;;
     *) return 1 ;;
   esac
 }
 
 model_engine() {
   case "$1" in
-    splash4) echo "splash" ;;
-    ornith35|inkling2|daisyrose27) echo "omlx" ;;
+    qwen4) echo "omlx" ;;
     *) return 1 ;;
   esac
 }
 
 model_family() {
   case "$1" in
-    inkling2) echo "inkling2" ;;
-    ornith35|daisyrose27|splash4) echo "qwen3.8" ;;
-    *) echo "qwen3.8" ;;
+    qwen4) echo "qwen4" ;;
+    *) echo "qwen4" ;;
   esac
 }
 
 model_dir() {
   local base="${LLM_MODELS_DIR:-${HOME}/Models}"
   case "$1" in
-    ornith35)    echo "${base}/ornith-35b-a3b-oq4e-mtp" ;;
-    inkling2)    echo "${base}/inkling2-mini-oq3e-mtp" ;;
-    daisyrose27) echo "${base}/daisyrose-27b-oq4e-mtp" ;;
+    qwen4) echo "${base}/qwen4-35b-a3b-oq6e-mtp" ;;
     *) return 1 ;;
   esac
 }
 
 model_ctx() {
   case "$1" in
-    ornith35)    echo "${LLM_ORNITH_CTX:-${LLM_CTX:-262144}}" ;;
-    inkling2)    echo "${LLM_INKLING_CTX:-${LLM_CTX:-131072}}" ;;
-    daisyrose27) echo "${LLM_DAISY_CTX:-${LLM_CTX:-131072}}" ;;
-    splash4)     echo "${LLM_SPLASH_CTX:-${LLM_CTX:-262144}}" ;;
-    *) echo "${LLM_CTX:-262144}" ;;
+    qwen4) echo "${LLM_QWEN4_CTX:-${LLM_CTX:-204800}}" ;;
+    *) echo "${LLM_CTX:-204800}" ;;
   esac
 }
 
@@ -96,48 +82,27 @@ model_temp() {
 }
 
 model_top_p() {
-  case "$1" in
-    inkling2) echo "1.0" ;;
-    *) echo "0.95" ;;
-  esac
+  echo "0.95"
+}
+
+model_top_k() {
+  echo "20"
 }
 
 model_upstream_id() {
-  case "$1" in
-    splash4) echo "qwen-local" ;;
-    *) echo "$1" ;;
-  esac
-}
-
-model_splash_key() {
-  case "$1" in
-    splash4) echo "local/qwen3.8-27b-splash" ;;
-    *) return 1 ;;
-  esac
+  echo "$1"
 }
 
 normalize_effort() { # <effort> <family>
-  local eff fam
+  local eff
   eff="$(echo "${1:-xhigh}" | tr 'A-Z' 'a-z')"
-  fam="${2:-qwen3.8}"
-  if [[ "$fam" == "inkling2" ]]; then
-    case "$eff" in
-      none|off|0)                      echo none ;;
-      minimal|min)                     echo minimal ;;
-      low)                             echo low ;;
-      medium|med|default)              echo medium ;;
-      high)                            echo high ;;
-      xhigh|max|x-high|extra-high)     echo xhigh ;;
-      *) echo "invalid inkling2 reasoning effort '${1:-}' (expected none|minimal|low|medium|high|xhigh)" >&2; return 1 ;;
-    esac
-  else
-    case "$eff" in
-      xhigh|high|max|x-high|extra-high) echo xhigh ;;
-      medium|med|default)                echo medium ;;
-      low|minimal|min)                   echo low ;;
-      *) echo "invalid reasoning effort '${1:-}' (expected low, medium or xhigh)" >&2; return 1 ;;
-    esac
-  fi
+  case "$eff" in
+    off|none|0)                    echo off ;;
+    low|minimal|min)               echo low ;;
+    high|medium|med|default)       echo high ;;
+    xhigh|max|x-high|extra-high)   echo xhigh ;;
+    *) echo "invalid qwen4 reasoning effort '${1:-}' (expected off|low|high|xhigh)" >&2; return 1 ;;
+  esac
 }
 
 # Resolve real script dir so relative dotfiles paths work even via ~/.local/bin symlink.
@@ -148,11 +113,6 @@ while [[ -L "$_self" ]]; do
 done
 SCRIPT_DIR="$(cd "$(dirname "$_self")" && pwd)"
 PROXY_JS="${SCRIPT_DIR}/llm-proxy.mjs"
-
-LMS="${LLM_LMS:-$(command -v lms 2>/dev/null || echo "${HOME}/.lmstudio/bin/lms")}"
-SPLASH_BASE_NAME="Qwen3.8-27B-Splash"
-SPLASH_VIRTUAL_SRC="$(cd "$SCRIPT_DIR/.." && pwd)/dotfiles/lmstudio/qwen3.8-27b-splash"
-SPLASH_VIRTUAL_DST="${HOME}/.lmstudio/hub/models/local/qwen3.8-27b-splash"
 
 find_omlx_cli() {
   if [[ -n "${LLM_OMLX_CLI:-}" && -x "${LLM_OMLX_CLI}" ]]; then
@@ -166,34 +126,20 @@ find_omlx_cli() {
   fi
 }
 
-ensure_splash_virtual_model() {
-  local f changed=0
-  mkdir -p "$SPLASH_VIRTUAL_DST"
-  for f in manifest.json model.yaml; do
-    [[ -f "$SPLASH_VIRTUAL_SRC/$f" ]] || { echo "missing $SPLASH_VIRTUAL_SRC/$f" >&2; return 1; }
-    if ! cmp -s "$SPLASH_VIRTUAL_SRC/$f" "$SPLASH_VIRTUAL_DST/$f"; then
-      cp "$SPLASH_VIRTUAL_SRC/$f" "$SPLASH_VIRTUAL_DST/$f"; changed=1
-    fi
-  done
-  if [[ $changed == 1 ]]; then
-    echo "  installed LM Studio virtual model local/qwen3.8-27b-splash"
-    sleep 3
-  fi
-}
-
 clear_state_metadata() {
-  rm -f "$CURRENT" "$ENGINE_FILE" "$UPSTREAM_MODEL_FILE" "$FAMILY_FILE" "$CTX_FILE" "$TEMP_FILE" "$TOP_P_FILE"
+  rm -f "$CURRENT" "$ENGINE_FILE" "$UPSTREAM_MODEL_FILE" "$FAMILY_FILE" "$CTX_FILE" "$TEMP_FILE" "$TOP_P_FILE" "$TOP_K_FILE"
 }
 
 write_state_metadata() {
   local alias="$1"
-  local eng fam upstream ctx temp top_p
+  local eng fam upstream ctx temp top_p top_k
   eng="$(model_engine "$alias")"
   fam="$(model_family "$alias")"
   upstream="$(model_upstream_id "$alias")"
   ctx="$(model_ctx "$alias")"
   temp="$(model_temp "$alias")"
   top_p="$(model_top_p "$alias")"
+  top_k="$(model_top_k "$alias")"
   echo "$alias" >"$CURRENT"
   echo "$eng" >"$ENGINE_FILE"
   echo "$upstream" >"$UPSTREAM_MODEL_FILE"
@@ -201,6 +147,7 @@ write_state_metadata() {
   echo "$ctx" >"$CTX_FILE"
   echo "$temp" >"$TEMP_FILE"
   echo "$top_p" >"$TOP_P_FILE"
+  echo "$top_k" >"$TOP_K_FILE"
 }
 
 is_running() { # pidfile
@@ -223,9 +170,6 @@ reconcile() {
     local argv
     argv="$(ps -o command= -p "$(cat "$SERVER_PID")" 2>/dev/null || true)"
     case "$argv" in
-      *"LM Studio"*|*lmstudio*|*llmster*)
-        write_state_metadata "splash4"
-        ;;
       *omlx*)
         local link alias=""
         for link in "${OMLX_MODELS}/"*; do
@@ -289,28 +233,13 @@ wait_port_free() { # port
 HEALTH_URL="http://127.0.0.1:${LLAMA_PORT}/v1/models"
 
 stop_server() {
-  local eng argv=""
-  eng="$(cat "$ENGINE_FILE" 2>/dev/null || echo "")"
-  if is_running "$SERVER_PID"; then
-    argv="$(ps -o command= -p "$(cat "$SERVER_PID")" 2>/dev/null || true)"
-  fi
-
-  if [[ "$eng" == "splash" || "$argv" == *"LM Studio"* || "$argv" == *lmstudio* || "$argv" == *llmster* ]]; then
-    if [[ -x "$LMS" ]]; then
-      echo "  unloading LM Studio model and stopping its server"
-      "$LMS" unload --all >/dev/null 2>&1 || true
-      "$LMS" server stop >/dev/null 2>&1 || true
-    fi
-    rm -f "$SERVER_PID"
-  fi
-
   if is_running "$SERVER_PID"; then
     stop_pidfile "$SERVER_PID" "model server"
   else
     rm -f "$SERVER_PID"
   fi
 
-  # Safety sweep if anything non-LM-Studio is still holding :LLAMA_PORT
+  # Safety sweep if anything is still holding :LLAMA_PORT
   local stray
   stray="$(lsof -nP -iTCP:"$LLAMA_PORT" -sTCP:LISTEN -t 2>/dev/null | head -1 || true)"
   if [[ -n "$stray" ]]; then
@@ -344,12 +273,13 @@ start_proxy() {
     echo "  try: brew upgrade node (or brew reinstall node)" >&2
     return 1
   fi
-  local cur fam upstream temp top_p effort
+  local cur fam upstream temp top_p top_k effort
   cur="$(cat "$CURRENT" 2>/dev/null || echo "$DEFAULT_MODEL")"
   fam="$(cat "$FAMILY_FILE" 2>/dev/null || model_family "$cur")"
   upstream="$(cat "$UPSTREAM_MODEL_FILE" 2>/dev/null || model_upstream_id "$cur")"
   temp="$(cat "$TEMP_FILE" 2>/dev/null || model_temp "$cur")"
   top_p="$(cat "$TOP_P_FILE" 2>/dev/null || model_top_p "$cur")"
+  top_k="$(cat "$TOP_K_FILE" 2>/dev/null || model_top_k "$cur")"
   effort="$(normalize_effort "${LLM_EFFORT:-xhigh}" "$fam")" || return 1
 
   local brave_key="${BRAVE_API_KEY:-}"
@@ -365,6 +295,7 @@ start_proxy() {
   MODEL_FAMILY="$fam" \
   DEFAULT_TEMP="$temp" \
   DEFAULT_TOP_P="$top_p" \
+  DEFAULT_TOP_K="$top_k" \
   UPSTREAM="http://127.0.0.1:${LLAMA_PORT}/v1" \
   PORT="${PROXY_PORT}" \
   THINK_VIEW="${THINK_VIEW:-native}" \
@@ -380,40 +311,11 @@ start_proxy() {
   fi
 }
 
-start_splash_backend() {
-  local model="$1"
-  local key ctx
-  key="$(model_splash_key "$model")"
-  ctx="$(model_ctx "$model")"
-  if [[ ! -x "$LMS" ]]; then
-    echo "LM Studio CLI not found (looked for lms on PATH and ${HOME}/.lmstudio/bin/lms)" >&2
-    echo "install LM Studio, run ~/.lmstudio/bin/lms bootstrap, then: lms runtime get splash" >&2
-    exit 1
-  fi
-  if ! "$LMS" ls 2>/dev/null | grep -qiF "$SPLASH_BASE_NAME"; then
-    echo "model not downloaded: incoai/$SPLASH_BASE_NAME" >&2
-    echo "download it first:  lms get https://huggingface.co/incoai/Qwen3.8-27B-Splash" >&2
-    exit 1
-  fi
-  ensure_splash_virtual_model || exit 1
-  echo "starting qwen3.8-${model} (LM Studio Splash, ctx ${ctx})"
-  "$LMS" server start --port "$LLAMA_PORT" >"$SERVER_LOG" 2>&1 || {
-    echo "  lms server start failed:" >&2; tail -20 "$SERVER_LOG" >&2; exit 1; }
-  write_state_metadata "$model"
-  "$LMS" load "$key" --identifier qwen-local --context-length "$ctx" \
-    --gpu max -y >>"$SERVER_LOG" 2>&1 || {
-    echo "  lms load failed:" >&2; tail -20 "$SERVER_LOG" >&2
-    "$LMS" server stop >/dev/null 2>&1 || true; clear_state_metadata; exit 1; }
-  lsof -nP -iTCP:"$LLAMA_PORT" -sTCP:LISTEN -t 2>/dev/null | head -1 >"$SERVER_PID"
-  wait_healthy || { clear_state_metadata; exit 1; }
-  echo "  LM Studio (Splash) up on http://127.0.0.1:${LLAMA_PORT}  (OpenAI API)"
-}
-
 start_omlx_backend() {
   local model="$1"
-  local mdir fam ctx temp top_p omlx_cli
+  local mdir fam ctx temp top_p top_k omlx_cli
   omlx_cli="$(find_omlx_cli)" || {
-    echo "oMLX CLI not found (install oMLX.app to /Applications/oMLX.app)" >&2
+    echo "oMLX CLI not found (install oMLX.app v0.8.5+ to /Applications/oMLX.app)" >&2
     exit 1
   }
   mdir="$(model_dir "$model")"
@@ -425,6 +327,7 @@ start_omlx_backend() {
   ctx="$(model_ctx "$model")"
   temp="$(model_temp "$model")"
   top_p="$(model_top_p "$model")"
+  top_k="$(model_top_k "$model")"
 
   rm -rf "$OMLX_MODELS"
   mkdir -p "$OMLX_MODELS" "$OMLX_BASE" "$OMLX_CACHE"
@@ -435,11 +338,20 @@ start_omlx_backend() {
   "version": 1,
   "models": {
     "${model}": {
+      "trust_remote_code": true,
+      "qwen4_ple_ssd_offload": true,
       "mtp_enabled": true,
+      "mtp_fixed_depth": 2,
+      "a8_prefill_enabled": true,
       "dflash_enabled": false,
       "turboquant_kv_enabled": false,
       "temperature": ${temp},
       "top_p": ${top_p},
+      "top_k": ${top_k},
+      "min_p": 0.0,
+      "presence_penalty": 0.0,
+      "repetition_penalty": 1.0,
+      "preserve_thinking": true,
       "force_sampling": false
     }
   }
@@ -464,43 +376,21 @@ EOF
 }
 EOF
 
-  echo "starting ${fam}-${model} (oMLX v0.8.1, ctx ${ctx})"
-  local tf32_flag=""
-  if [[ "$fam" == "inkling2" ]]; then
-    tf32_flag="0"
-  fi
-
-  if [[ -n "$tf32_flag" ]]; then
-    MLX_ENABLE_TF32="$tf32_flag" detach "$omlx_cli" serve \
-      --model-dir "$OMLX_MODELS" \
-      --base-path "$OMLX_BASE" \
-      --host 127.0.0.1 \
-      --port "$LLAMA_PORT" \
-      --no-hf-cache \
-      --headless \
-      --memory-guard-gb 46 \
-      --paged-ssd-cache-dir "$OMLX_CACHE" \
-      --paged-ssd-cache-max-size 40GB \
-      --hot-cache-max-size 2GB \
-      --hot-cache-write-through \
-      --max-concurrent-requests 2 \
-      --log-level info >"$SERVER_LOG" 2>&1 &
-  else
-    detach "$omlx_cli" serve \
-      --model-dir "$OMLX_MODELS" \
-      --base-path "$OMLX_BASE" \
-      --host 127.0.0.1 \
-      --port "$LLAMA_PORT" \
-      --no-hf-cache \
-      --headless \
-      --memory-guard-gb 46 \
-      --paged-ssd-cache-dir "$OMLX_CACHE" \
-      --paged-ssd-cache-max-size 40GB \
-      --hot-cache-max-size 2GB \
-      --hot-cache-write-through \
-      --max-concurrent-requests 2 \
-      --log-level info >"$SERVER_LOG" 2>&1 &
-  fi
+  echo "starting ${fam}-${model} (oMLX v0.8.5, ctx ${ctx})"
+  detach "$omlx_cli" serve \
+    --model-dir "$OMLX_MODELS" \
+    --base-path "$OMLX_BASE" \
+    --host 127.0.0.1 \
+    --port "$LLAMA_PORT" \
+    --no-hf-cache \
+    --headless \
+    --memory-guard-gb 46 \
+    --paged-ssd-cache-dir "$OMLX_CACHE" \
+    --paged-ssd-cache-max-size 40GB \
+    --hot-cache-max-size 2GB \
+    --hot-cache-write-through \
+    --max-concurrent-requests 2 \
+    --log-level info >"$SERVER_LOG" 2>&1 &
   echo $! >"$SERVER_PID"
   write_state_metadata "$model"
   wait_healthy || { stop_pidfile "$SERVER_PID" "omlx"; clear_state_metadata; exit 1; }
@@ -542,8 +432,8 @@ cmd_start() {
   wait_port_free "$LLAMA_PORT" || exit 1
 
   case "$eng" in
-    splash) start_splash_backend "$model" ;;
-    omlx)   start_omlx_backend "$model" ;;
+    omlx) start_omlx_backend "$model" ;;
+    *) echo "unsupported engine '$eng'" >&2; exit 1 ;;
   esac
   start_proxy
 }
@@ -604,17 +494,10 @@ case "${1:-status}" in
   which)   cat "$CURRENT" 2>/dev/null || echo "nothing loaded" ;;
   logs)
     case "${2:-server}" in
-      proxy)  tail -f "$PROXY_LOG" ;;
-      *)
-        _eng="$(cat "$ENGINE_FILE" 2>/dev/null || echo "")"
-        if [[ "$_eng" == "splash" ]]; then
-          exec "$LMS" log stream
-        else
-          tail -f "$SERVER_LOG"
-        fi
-        ;;
+      proxy) tail -f "$PROXY_LOG" ;;
+      *)     tail -f "$SERVER_LOG" ;;
     esac ;;
   *)
-    grep '^#' "$0" | sed -n '2,14p' | sed -E 's/^# ?//'
+    grep '^#' "$0" | sed -n '2,9p' | sed -E 's/^# ?//'
     exit 1 ;;
 esac

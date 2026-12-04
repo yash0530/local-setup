@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# qwen-cli [ornith35|inkling2|daisyrose27|splash4]
+# qwen-cli [qwen4] [--think off|low|high|xhigh]
 #
-# Interactive terminal chat on a local model: starts/switches the model via
-# llm-serve and launches `lms chat` (splash4) or a streaming OpenAI REPL (oMLX models).
+# Interactive terminal chat on the local Qwen4-35B-A3B model via oMLX v0.8.5.
 # Type /clear to reset context, /exit or Ctrl-C to quit.
 set -euo pipefail
 
@@ -10,17 +9,22 @@ WANT_MODEL=""
 THINK="xhigh"
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    ornith35|ornith|ornith_35b|ornith-35b)             WANT_MODEL="ornith35"; shift ;;
-    inkling2|inkling2_mini|inkling|inkling2-oq3e)      WANT_MODEL="inkling2"; shift ;;
-    daisyrose27|daisyrose|daisyrose_27b|daisyrose-27b) WANT_MODEL="daisyrose27"; shift ;;
-    splash4|qwen38_27|qwen38_27b)                      WANT_MODEL="splash4"; shift ;;
+    qwen4|qwen4_35b|qwen4-35b|qwen4_35b_a3b|qwen|local) WANT_MODEL="qwen4"; shift ;;
     --think)                                           THINK="${2:-xhigh}"; shift 2 ;;
     -h|--help)
-      echo "usage: qwen-cli [ornith35|inkling2|daisyrose27|splash4] [--think LEVEL]"
+      echo "usage: qwen-cli [qwen4] [--think off|low|high|xhigh]"
       exit 0 ;;
     *) echo "qwen-cli: unknown arg '$1'" >&2; exit 1 ;;
   esac
 done
+
+case "$(echo "$THINK" | tr 'A-Z' 'a-z')" in
+  off|none|0)                  THINK="off" ;;
+  low|minimal|min)             THINK="low" ;;
+  high|medium|med|default)     THINK="high" ;;
+  xhigh|max|x-high|extra-high) THINK="xhigh" ;;
+  *) echo "qwen-cli: --think must be off|low|high|xhigh (got '$THINK')" >&2; exit 2 ;;
+esac
 
 STATE_DIR="${HOME}/.local/state/local-llm"
 if [[ -n "$WANT_MODEL" ]]; then
@@ -29,26 +33,22 @@ elif ! curl -sf "http://127.0.0.1:${LLAMA_PORT:-8089}/v1/models" >/dev/null 2>&1
   llm-serve start
 fi
 
-CUR="$(cat "${STATE_DIR}/current" 2>/dev/null || echo ornith35)"
-if [[ "$CUR" == "splash4" ]]; then
-  LMS="$(command -v lms 2>/dev/null || echo "${HOME}/.lmstudio/bin/lms")"
-  echo "qwen-cli: splash4 via lms chat — Ctrl-C to quit"
-  exec "$LMS" chat qwen-local
-fi
-
+CUR="$(cat "${STATE_DIR}/current" 2>/dev/null || echo qwen4)"
 UPSTREAM="http://127.0.0.1:${LLAMA_PORT:-8089}/v1"
 MODEL="$(cat "${STATE_DIR}/upstream_model" 2>/dev/null || echo "$CUR")"
-FAMILY="$(cat "${STATE_DIR}/family" 2>/dev/null || echo qwen3.8)"
+FAMILY="$(cat "${STATE_DIR}/family" 2>/dev/null || echo qwen4)"
 TOP_P="$(cat "${STATE_DIR}/top_p" 2>/dev/null || echo 0.95)"
+TOP_K="$(cat "${STATE_DIR}/top_k" 2>/dev/null || echo 20)"
 
 echo "qwen-cli: ${CUR} (${FAMILY}, think=${THINK}) on ${UPSTREAM} — /clear, /exit, or Ctrl-C"
-exec node --input-type=module - "$UPSTREAM" "$MODEL" "$FAMILY" "$THINK" "$TOP_P" <<'EOF'
+exec node --input-type=module - "$UPSTREAM" "$MODEL" "$FAMILY" "$THINK" "$TOP_P" "$TOP_K" <<'EOF'
 import * as readline from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 
-const [, , upstream, model, family, initialThink, topPStr] = process.argv;
+const [, , upstream, model, family, initialThink, topPStr, topKStr] = process.argv;
 let effort = initialThink;
 const topP = Number(topPStr) || 0.95;
+const topK = Number(topKStr) || 20;
 let messages = [];
 
 const rl = readline.createInterface({ input, output });
@@ -68,10 +68,16 @@ while (true) {
   if (trimmed.startsWith("/think ")) { effort = trimmed.slice(7).trim() || effort; output.write(`think=${effort}\n`); continue; }
 
   messages.push({ role: "user", content: line });
-  const body = { model, messages, temperature: 1.0, top_p: topP, stream: true };
-  if (family === "inkling2" && (effort === "none" || effort === "off")) body.reasoning_effort = "none";
-  else if (effort === "off" || effort === "none") body.chat_template_kwargs = { enable_thinking: false };
-  else body.reasoning_effort = effort;
+  const body = { model, messages, temperature: 1.0, top_p: topP, top_k: topK, min_p: 0.0, stream: true };
+  if (effort === "off" || effort === "none") {
+    body.reasoning_effort = "off";
+    body.chat_template_kwargs = { enable_thinking: false };
+  } else {
+    body.reasoning_effort = effort;
+    if (family === "qwen4") {
+      body.chat_template_kwargs = { preserve_thinking: true, reasoning_effort: effort };
+    }
+  }
 
   const res = await fetch(`${upstream}/chat/completions`, {
     method: "POST",

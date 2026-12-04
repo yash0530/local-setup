@@ -6,7 +6,7 @@
 #
 #   qwen-code                          interactive session on the local model
 #   qwen-code -p "fix the lint"        headless one-shot
-#   qwen-code --model ornith35 -p "..." start a specific model first (ornith35|inkling2|daisyrose27|splash4)
+#   qwen-code --model qwen4 -p "..."   start Qwen4-35B-A3B (sole configured local model)
 #   qwen-code --think low -p "..."     reasoning effort (default xhigh)
 #
 # Every other argument is passed through to `claude` untouched.
@@ -63,6 +63,14 @@ else
       xhigh|max|x-high|extra-high) WANT_EFFORT=xhigh ;;
       *) echo "qwen-code: --think for inkling2 must be none|minimal|low|medium|high|xhigh (got '$WANT_EFFORT')" >&2; exit 2 ;;
     esac
+  elif [[ "$CUR_FAMILY" == "qwen4" ]]; then
+    case "$_low" in
+      off|none|0)             WANT_EFFORT=off ;;
+      low|minimal|min)        WANT_EFFORT=low ;;
+      high|medium|med|default) WANT_EFFORT=high ;;
+      xhigh|max|x-high|extra-high) WANT_EFFORT=xhigh ;;
+      *) echo "qwen-code: --think for qwen4 must be off|low|high|xhigh (got '$WANT_EFFORT')" >&2; exit 2 ;;
+    esac
   else
     case "$_low" in
       xhigh|high|max|x-high|extra-high) WANT_EFFORT=xhigh ;;
@@ -90,7 +98,7 @@ unset ANTHROPIC_API_KEY
 # 1800000 is the byte watchdog's ceiling; the chunk one is a floor, max(env, 300000).
 #
 STATE_DIR="${HOME}/.local/state/local-llm"
-DEFAULT_CTX="$(cat "${STATE_DIR}/ctx" 2>/dev/null || echo 262144)"
+DEFAULT_CTX="$(cat "${STATE_DIR}/ctx" 2>/dev/null || echo 204800)"
 # CLAUDE_CODE_MAX_CONTEXT_TOKENS matches the server's -c. It is in ESTIMATED tokens
 # (chars/3.5, overshoots real). Below 65536 blocks fresh sessions client-side.
 exec env \

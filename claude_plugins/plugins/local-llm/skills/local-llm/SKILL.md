@@ -1,11 +1,11 @@
 ---
 name: local-llm
-description: "Reference for the local coding models (Ornith-1.5-35B-A3B, Inkling-2-Mini oQ3e, DaisyRose-27B via oMLX; Qwen 3.8 27B Splash4 via LM Studio) — how to start them and the three ways to reach them. OPT-IN ONLY: read this when the user explicitly asks about or for the local model ('ask qwen', 'use the local model', 'llm-serve', 'qwen-code'). This skill does NOT authorise routing work to local models on your own judgement — never do that."
+description: "Reference for the local Qwen4-35B-A3B coding model (mlx-community/Qwen4-35B-A3B-oQ6e-mtp via oMLX v0.8.5) — how to start it and the three ways to reach it. OPT-IN ONLY: read this when the user explicitly asks about or for the local model ('ask qwen', 'use the local model', 'llm-serve', 'qwen-code'). This skill does NOT authorise routing work to local models on your own judgement — never do that."
 ---
 
 # local-llm
 
-Four local coding models can be served on Apple Silicon (oMLX v0.8.1 + LM Studio Splash). This skill is **reference material for when the user asks
+The local coding model (`Qwen4-35B-A3B-oQ6e-mtp`) is served on Apple Silicon via `oMLX v0.8.5` (with SSD N-gram offload, fixed depth-2 MTP, and `a8_prefill`). This skill is **reference material for when the user asks
 for it** — it is not a suggestion to use it.
 
 ## Routing policy (the important part)
@@ -23,16 +23,13 @@ Concretely:
 - The `local-qwen` subagent and the `qwen` CLI are opt-in tools, not defaults.
 
 Explicit triggers look like: "ask qwen…", "use the local model", "run this
-locally", "use local-qwen", "test this on ornith/inkling2/qwen".
+locally", "use local-qwen", "test this on qwen4/qwen".
 
-## The models (default `--think xhigh`)
+## The model (default `--think xhigh`)
 
-- **`ornith35` (default):** `Ornith-1.5-35B-A3B-oQ4e-mtp` on `oMLX v0.8.1` — fastest overall (`~87–104 tok/s`, `0.61s` warm follow-ups, `5/5` Tier 4 + `8/8` deep recall). Launch: `claude local ornith` or `llm-serve start ornith35`.
-- **`inkling2`:** Thinking Machines `Inkling-2-Mini-oQ3e-mtp` on `oMLX v0.8.1` + DSpark (`MLX_ENABLE_TF32=0`, `ctx 131072`) — `5/5` Tier 4 + `8/8` deep recall at `~66 tok/s`. Launch: `claude local inkling2`.
-- **`daisyrose27`:** `DaisyRose-27B-oQ4e-mtp` (pure-RL Qwen 3.8 27B) on `oMLX v0.8.1` (`ctx 131072`) — `5/5` Tier 4 (`0` timeouts). Launch: `claude local daisyrose`.
-- **`splash4`:** `incoai/Qwen3.8-27B-Splash` (4-bit + DFlash2) on LM Studio Splash — legacy fast baseline (`~44–74 tok/s`, `1.0s` warm). Launch: `claude local qwen38_27`.
+- **`qwen4` (sole resident model):** `mlx-community/Qwen4-35B-A3B-oQ6e-mtp` on `oMLX v0.8.5` (`qwen4_ple_ssd_offload: true`, `mtp_fixed_depth: 2`, `a8_prefill_enabled: true`, BF16 KV, `ctx 204800`, `top_k=20`, `top_p=0.95`, `temp=1.0`) — `#1` in blind concurrency evaluation (`34.0/40`), `~70.5 tok/s` mean Claude Code decode (`0.53s` warm follow-ups, `94.5%` cache hit, up to `128K` in Claude Code / `256K` verified `3/3` needle recall), `5/5` Tier 4 (`881 s`), `8/8` deep recall, `~30.8 GB` resident (`~39.3–43.6 GB` wired under normal sessions). Launch: `claude local` or `llm-serve start`.
 
-Start any model with `llm-serve start <alias>`; check with `llm-serve which`. `--think` sets reasoning effort (default `xhigh`).
+Start it with `llm-serve start`; check with `llm-serve status`. `--think` sets reasoning effort (`off | low | high | xhigh`, default `xhigh`).
 
 ## The three ways in
 
@@ -56,7 +53,7 @@ Anthropic→OpenAI proxy. Started by the user from their shell, not by you:
 
 ```bash
 qwen-code -p "fix the failing lint in src/"
-claude local qwen38_27
+claude local
 ```
 
 A 3-step edit-and-test task takes ~2 minutes. Fine for background chores; not a

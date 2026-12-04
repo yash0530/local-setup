@@ -1,8 +1,8 @@
 # Wiring local coding models into Claude Code
 
-How to run local open-weight models (`Ornith-1.5-35B-A3B`, `Inkling-2-Mini`, `DaisyRose-27B` on `oMLX v0.8.1`, plus `Qwen 3.8 27B` on LM Studio Splash) inside Claude Code. Numbers below were measured on this box (M5 Pro, 64 GB, `iogpu.wired_limit_mb = 51200`), not estimated. See **[WALKTHROUGH_2026_11.md](WALKTHROUGH_2026_11.md)** for complete Nov 2026 Tier 1–4 benchmarks across 9 tested configurations.
+How to run local open-weight **`Qwen4-35B-A3B`** (`mlx-community/Qwen4-35B-A3B-oQ6e-mtp` on `oMLX v0.8.5`) inside Claude Code. Numbers below were measured on this box (M5 Pro, 64 GB, `iogpu.wired_limit_mb = 51200`), not estimated. See **[QWEN4_35B_A3B_REPORT_2026_12.md](QWEN4_35B_A3B_REPORT_2026_12.md)** for full Dec 2026 quant, speculative-decoding, Unsloth `llama.cpp`, and 64K–512K context benchmarks.
 
-**Scope: Claude Code only.** Kiro and agy keep running on their own cloud models — see §5.3.
+**Scope: Claude Code Local only.** Plain `claude` (`Pro` subscription), Kiro, and Antigravity (`agy`) Desktop App 2.0 stay on their own cloud models — see §5.3.
 
 ---
 
@@ -13,7 +13,7 @@ How to run local open-weight models (`Ornith-1.5-35B-A3B`, `Inkling-2-Mini`, `Da
 | 1 | `llm-serve` | CLI | Start/stop the model + proxy. Everything else assumes this is running. |
 | 2 | `llm-proxy.mjs` | background service | Translates Anthropic ⇄ OpenAI so Claude Code can run on local weights. Started by `llm-serve`. |
 | 3 | `qwen` | CLI | One-shot prompt. Run it yourself, or from a Claude Code Bash call. |
-| 4 | `qwen-cli` | CLI | Interactive terminal chat (`lms chat`). |
+| 4 | `qwen-cli` | CLI | Interactive terminal chat against active `oMLX` model. |
 | 5 | `qwen-code` | CLI wrapper | Claude Code pinned to the local model. What `claude local ...` calls. |
 | 6 | `local-llm` plugin | Claude Code plugin | The `local-qwen` subagent + `local-llm` skill. **Never installed** — loaded per-session by #7. |
 | 7 | `claude-local-subagent` | CLI wrapper | Claude Code on your **Pro subscription**, with the local subagent for that session only (`claude subagent`). |
@@ -56,8 +56,8 @@ session or straight from your terminal.
 
 ```
                  ┌─────────────────────────────────────────┐
-                 │     LM Studio Splash :8089 (OpenAI)     │
-                 │           Qwen 3.8 27B, 4-bit           │
+                 │        oMLX v0.8.5 :8089 (OpenAI)       │
+                 │   Qwen4-35B-A3B oQ6e-mtp (SSD-PLE, MTP) │
                  └─────────────────────────────────────────┘
                      ▲                          ▲
         OpenAI HTTP  │                          │ HTTP
@@ -81,20 +81,17 @@ session or straight from your terminal.
 ## 2. Quick start
 
 ```bash
-llm-serve start ornith35   # loads Ornith-1.5-35B-A3B on oMLX + Anthropic proxy (~6 s)
+llm-serve start            # loads Qwen4-35B-A3B (oQ6e-mtp) on oMLX + Anthropic proxy
 llm-serve status           # what's resident, engine, context cap, and health
-llm-serve which            # active alias (ornith35 | inkling2 | daisyrose27 | splash4)
+llm-serve which            # active alias (qwen4)
 
 qwen "explain this regex: ^\d{3}-\d{4}$"
 git diff | qwen "write a conventional-commit message"
 qwen-cli                   # interactive terminal chat
 
-claude local ornith                          # Claude Code on Ornith-1.5-35B-A3B (default local)
-claude local inkling2                        # Claude Code on Inkling-2-Mini oQ3e-mtp (TF32=0)
-claude local daisyrose                       # Claude Code on DaisyRose-27B (pure-RL Qwen 3.8)
-claude local qwen38_27                       # Claude Code on Qwen 3.8 27B (LM Studio Splash)
-claude local ornith --think medium           # less reasoning, lower latency
-claude local                                 # whatever is already resident (or starts ornith35)
+claude local               # Claude Code on Qwen4-35B-A3B (--think xhigh default)
+claude local --think low   # faster minimal thinking, lower latency
+claude local --think off   # disable thinking for simple edits
 
 llm-serve stop             # frees the model and proxy
 ```
@@ -105,30 +102,30 @@ ever leaks).
 
 ---
 
-## 3. Which models & engines
+## 3. Winning model & engine (`oMLX v0.8.5`)
 
-Four models across two engines (single-server rule on port `8089`, all defaulting to `--think xhigh`):
+Single winning configuration on port `8089` (defaulting to `--think xhigh`):
 
-- **`ornith35` (`claude local ornith`, default):** `scottlowry/Ornith-1.5-35B-A3B-oQ4e-mtp` (35B-A3B MoE + MTP on `oMLX v0.8.1`, `ctx 262144`). Measured on M5 Pro 64 GB: **103.6 t/s** short decode (`86.9 t/s` mean in 12-turn Claude Code, `140 t/s` tool calls), **2,646 t/s** 16K cold prefill (`5.9 s` first turn, **0.61 s** warm follow-ups), `5/5` + Task 6 PASS (`697 s`, 0 timeouts), and **8/8** `stress-corpus` recall at `30.85 GB` wired.
-- **`inkling2` (`claude local inkling2`):** `mlx-community/Inkling-2-Mini-oQ3e-mtp` (`thinkingmachines/Inkling-2-Mini` looped MoE + DSpark on `oMLX v0.8.1`, `MLX_ENABLE_TF32=0`, `ctx 131072`). `oMLX` runs with `--hot-cache-max-size 2GB`, `mtp_enabled: true`, `turboquant_kv_enabled: false`. Measured: `65.8 t/s` (`83.3 t/s` tools), `3.98 s` warm ping, `12/12` Tier 2 turns (`<=39.2 GB` wired), **8/8** depth recall (`<=40.5 GB` wired), **5/5 + Task 6 PASS** in Tier 4 (`3,953 s`). Accepts `--think none|minimal|low|medium|high|xhigh`.
-- **`daisyrose27` (`claude local daisyrose`):** `krisfremen/DaisyRose-27B-oQ4e-mtp` (pure-RL Qwen 3.8 27B + MTP on `oMLX v0.8.1`, `ctx 131072`). Measured: `45.2 t/s` (`1.76 s` warm ping), `12/12` Tier 2 (`<=36.6 GB` wired), **5/5 + Task 6 PASS** with 0 timeouts (`2,481 s`).
-- **`splash4` (`claude local qwen38_27`):** `incoai/Qwen3.8-27B-Splash` (4-bit + DFlash2 drafter on LM Studio Splash 1.3.0, `ctx 262144`). Measured: `73.7 t/s` 2K / `44.3 t/s` Tier 2 mean, **1.01 s** warm ping, `4/5 + Task 6 PASS` at `xhigh`. Kept via virtual model `dotfiles/lmstudio/qwen3.8-27b-splash/model.yaml`.
+- **`qwen4` (`claude local`):** `mlx-community/Qwen4-35B-A3B-oQ6e-mtp` (Qwen4 35B-A3B MoE + 20.5B N-gram table + built-in 2B Lightning MTP on **`oMLX v0.8.5`**, default `ctx 204800`, override `LLM_CTX=262144`).
+  - **Key knobs:** `qwen4_ple_ssd_offload: true` (mmap's the 20.5B N-gram table from SSD read-only, saving `12.2 GB` wired RAM with zero write wear), `mtp_fixed_depth: 2`, `a8_prefill_enabled: true`, `turboquant_kv_enabled: false` (BF16 KV — `affine8` saved 0 GB on Qwen4's 10-layer Sparse KV), `temperature: 1.0`, `top_p: 0.95`, `top_k: 20`, `min_p: 0.0`, `preserve_thinking: true`.
+  - **Measured on M5 Pro 64 GB:** **76.3 / 97.3 t/s** short decode (`70.5 t/s` mean in 12-turn Claude Code up to **128K** tokens, **0.53 s** warm follow-ups, `94.5%` cache hit), **2,789 t/s** 16K cold prefill (`7.35 s`), **`34.0 / 40` (#1 outright)** in Blind Task 6 concurrency review, **`5/5` Tier 4 (`881 s`)**, **`8/8` depth recall**, and **`3/3` needle recall through 256K** (`45.35–46.02 GB` wired; `204800` keeps active sessions under `45.5 GB`).
 
 **Engine notes (`oMLX` + proxy):**
-- `oMLX v0.8.1` runs headlessly via `/Applications/oMLX.app/Contents/MacOS/omlx-cli serve` using an isolated runtime base (`~/.local/state/local-llm/omlx-base`) and preloads each model via `/v1/models/<id>/load`.
-- **Reasoning effort & families:** `llm-serve` persists `family`, `upstream_model`, `ctx`, `temp`, `top_p` in `~/.local/state/local-llm/` so `llm-proxy.mjs` and `qwen` adapt automatically (`chat_template_kwargs: {enable_thinking: false}` for Qwen 3.8/Ornith/DaisyRose vs `reasoning_effort: "none"` for Inkling 2 when thinking is off).
+- `oMLX v0.8.5` runs headlessly via `/Applications/oMLX.app/Contents/MacOS/omlx-cli serve` using an isolated runtime base (`~/.local/state/local-llm/omlx-base`) and preloads the model via `/v1/models/<id>/load`.
+- **Reasoning effort & sampling:** `llm-serve` persists `family=qwen4`, `upstream_model`, `ctx`, `temp`, `top_p`, `top_k=20` in `~/.local/state/local-llm/` so `llm-proxy.mjs` and `qwen` adapt automatically (`off | low | high | xhigh`, `preserve_thinking: true`, `chat_template_kwargs: {enable_thinking: false}` when `off`, `top_k: 20`).
 - **Case-insensitive tool canonicalization:** `llm-proxy.mjs` canonicalizes returned `tool_calls` names case-insensitively against the caller's requested `tools` array (fixing models that lowercase e.g. `bash` instead of `Bash`).
 
 ---
 
 ## 4. The serving config
 
-Claude Code's system prompt plus tool definitions alone measure **~23,000 tokens**, so
-`llm-serve` serves the model's full native **262,144** window:
+Claude Code's system prompt plus tool definitions alone measure **~23,000 tokens**, and
+`oQ6e-mtp` stays safely under the `45.5 GB` wired guard up to `~200K`, so `llm-serve`
+configures a default cap of **`204800`** (override `LLM_CTX=262144` if needed — 256K also
+completed `3/3` needle recall at `46.02 GB` wired with `0` panics):
 
 ```bash
-lms server start --port 8089
-lms load local/qwen3.8-27b-splash --identifier qwen-local --context-length 262144 --gpu max -y
+llm-serve start           # starts oMLX v0.8.5 on :8089 + loads qwen4-oq6e-mtp + starts proxy :8790
 ```
 
 - **`--identifier qwen-local`** — a stable model name the proxy and `qwen` use.
@@ -174,12 +171,9 @@ Available only in `claude subagent` sessions (§0). Delegate with
 `subagent_type: "local-qwen"` when you asked for the local model and its output is
 bulky enough that only the conclusion matters.
 
-### 5.3 Kiro and agy — deliberately not integrated
+### 5.3 Kiro and Antigravity (`agy`) — not integrated
 
-**Kiro** supports MCP and briefly had an `ask_local_model` tool; it was removed to keep
-the experiment confined to one harness (`~/.kiro/settings/mcp.json` is
-`{"mcpServers": {}}`). **agy** ignores `mcpServers` in its settings (tested) and cannot
-take a custom endpoint. To use a local answer in either, run `qwen` yourself.
+**Kiro** supports MCP (`~/.kiro/settings/mcp.json` kept clean `{}`). **Antigravity Desktop App 2.0** (`agy`) has no native local OpenAI/oMLX provider setting (only its Python SDK `LocalOpenAIAgentConfig`, Skills, or MCP), so per preference local models are wired **only into Claude Code Local**. To use a local answer elsewhere, run `qwen` in a terminal.
 
 ---
 
@@ -320,19 +314,15 @@ to detect.
 
 | Path | What |
 |---|---|
-| `~/.local/bin/llm-serve` | start/stop/status for `oMLX` (`ornith35`, `inkling2`, `daisyrose27`) and `Splash` (`splash4`) |
-| `~/.local/bin/llm-proxy.mjs` | Anthropic ⇄ OpenAI shim (port 8790, family/tool canonicalization) |
+| `~/.local/bin/llm-serve` | start/stop/status for `oMLX v0.8.5` (`qwen4`) |
+| `~/.local/bin/llm-proxy.mjs` | Anthropic ⇄ OpenAI shim (port 8790, `qwen4` effort + `top_k=20`, tool canonicalization) |
 | `~/.local/bin/qwen` | one-shot CLI |
-| `~/.local/bin/qwen-cli` | interactive terminal chat (REPL for oMLX, `lms chat` for Splash) |
-| `~/.local/bin/qwen-code` | Claude Code pinned to the local model |
+| `~/.local/bin/qwen-cli` | interactive terminal REPL (`oMLX`) |
+| `~/.local/bin/qwen-code` | Claude Code pinned to `qwen4` |
 | `~/.local/bin/claude-local-subagent` | Claude Code + the opt-in local subagent |
 | `~/.claude/local-plugins/local-llm/` | the opt-in plugin. **Not** read by a plain `claude` |
-| `~/Models/{ornith-35b-a3b-oq4e-mtp,inkling2-mini-oq3e-mtp,daisyrose-27b-oq4e-mtp}` | pinned local oMLX weights (`llm-serve start` links active one cleanly) |
-| `~/.lmstudio/hub/models/local/qwen3.8-27b-splash/` | Splash virtual model (reasoning effort, sampling, context defaults), installed by `llm-serve start splash4` and `lmstudio-setup` |
-| `~/.local/bin/lmstudio-setup` | LM Studio app tools: plugins, `~/.lmstudio/mcp.json`, Local Assistant preset, auto-approve (README §5.2) |
-| `~/LMStudioFiles/` | the only folder the LM Studio filesystem MCP can touch |
-| `~/.local/share/lmstudio-mcp/memory.jsonl` | the LM Studio memory MCP's store |
-| `~/.local/state/local-llm/` | pidfiles, `current`, `engine`, `family`, `ctx`, `omlx-base/`, logs |
+| `~/Models/qwen4-35b-a3b-oq6e-mtp/` | pinned local Qwen4 `oQ6e-mtp` weights (`45 GiB` disk, `30.8 GB` wired w/ SSD-PLE) |
+| `~/.local/state/local-llm/` | pidfiles, `current`, `engine`, `family`, `ctx`, `top_k`, `omlx-base/`, logs |
 
 The `~/.local/bin` entries are symlinks into this repo. Reproducible on a new machine
 with `./setup.sh`.

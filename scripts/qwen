@@ -87,10 +87,16 @@ async function readStdin() {
 
 const EFFORT_ALIASES = FAMILY === "inkling2"
   ? { none: "none", off: "none", "0": "none", minimal: "minimal", min: "minimal", low: "low", medium: "medium", med: "medium", default: "medium", high: "high", xhigh: "xhigh", max: "xhigh", "x-high": "xhigh" }
+  : FAMILY === "qwen4"
+  ? { off: "off", none: "off", "0": "off", low: "low", minimal: "low", min: "low", medium: "high", med: "high", default: "high", high: "high", xhigh: "xhigh", max: "xhigh", "x-high": "xhigh" }
   : { xhigh: "xhigh", high: "xhigh", max: "xhigh", "x-high": "xhigh", medium: "medium", med: "medium", default: "medium", low: "low", minimal: "low", min: "low" };
 opts.effort = EFFORT_ALIASES[String(opts.effort).toLowerCase()];
 if (!opts.effort) {
-  console.error(FAMILY === "inkling2" ? "qwen: --effort must be none|minimal|low|medium|high|xhigh" : "qwen: --effort must be xhigh, medium or low");
+  console.error(
+    FAMILY === "inkling2" ? "qwen: --effort must be none|minimal|low|medium|high|xhigh"
+    : FAMILY === "qwen4" ? "qwen: --effort must be off|low|high|xhigh"
+    : "qwen: --effort must be xhigh, medium or low"
+  );
   process.exit(2);
 }
 
@@ -126,11 +132,21 @@ const body = {
   top_p: DEFAULT_TOP_P,
   stream: true,
 };
-if (!opts.think) {
+if (FAMILY === "qwen4") {
+  body.top_k = 20;
+  body.min_p = 0.0;
+}
+if (!opts.think || opts.effort === "off") {
   if (FAMILY === "inkling2") body.reasoning_effort = "none";
-  else body.chat_template_kwargs = { enable_thinking: false };
+  else if (FAMILY === "qwen4") {
+    body.reasoning_effort = "off";
+    body.chat_template_kwargs = { enable_thinking: false };
+  } else body.chat_template_kwargs = { enable_thinking: false };
 } else {
   body.reasoning_effort = opts.effort;
+  if (FAMILY === "qwen4") {
+    body.chat_template_kwargs = { preserve_thinking: true, reasoning_effort: opts.effort };
+  }
 }
 
 let res;

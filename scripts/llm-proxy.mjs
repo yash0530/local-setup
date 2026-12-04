@@ -86,11 +86,13 @@ const UA =
 // what broke the prefix cache.
 const DUMP_DIR = process.env.DUMP_DIR || "";
 // "" leaves the model's own default. "low" | "medium" | "xhigh" for Qwen 3.8;
-// "none" | "minimal" | "low" | "medium" | "high" | "xhigh" for Inkling 2.
+// "none" | "minimal" | "low" | "medium" | "high" | "xhigh" for Inkling 2;
+// "off" | "low" | "high" | "xhigh" for Qwen 4.
 const REASONING_EFFORT = process.env.REASONING_EFFORT || "";
 const MODEL_FAMILY = (process.env.MODEL_FAMILY || "qwen3.8").toLowerCase();
 const DEFAULT_TEMP = process.env.DEFAULT_TEMP !== undefined && process.env.DEFAULT_TEMP !== "" ? Number(process.env.DEFAULT_TEMP) : null;
 const DEFAULT_TOP_P = process.env.DEFAULT_TOP_P !== undefined && process.env.DEFAULT_TOP_P !== "" ? Number(process.env.DEFAULT_TOP_P) : null;
+const DEFAULT_TOP_K = process.env.DEFAULT_TOP_K !== undefined && process.env.DEFAULT_TOP_K !== "" ? Number(process.env.DEFAULT_TOP_K) : null;
 if (DUMP_DIR) fs.mkdirSync(DUMP_DIR, { recursive: true });
 
 const log = (...a) => console.error("[llm-proxy]", ...a);
@@ -507,6 +509,8 @@ function toOpenAIRequest(body) {
   else if (DEFAULT_TEMP !== null && Number.isFinite(DEFAULT_TEMP)) req.temperature = DEFAULT_TEMP;
   if (typeof body.top_p === "number") req.top_p = body.top_p;
   else if (DEFAULT_TOP_P !== null && Number.isFinite(DEFAULT_TOP_P)) req.top_p = DEFAULT_TOP_P;
+  if (typeof body.top_k === "number") req.top_k = body.top_k;
+  else if (DEFAULT_TOP_K !== null && Number.isFinite(DEFAULT_TOP_K)) req.top_k = DEFAULT_TOP_K;
   if (Array.isArray(body.stop_sequences) && body.stop_sequences.length) req.stop = body.stop_sequences;
 
   const tools = convertTools(body.tools, proxyTools);
@@ -525,10 +529,18 @@ function toOpenAIRequest(body) {
     if (choice) req.tool_choice = choice;
   }
   if (req.stream) req.stream_options = { include_usage: true };
-  // Suppress the model's reasoning phase when requested; Inkling 2 uses reasoning_effort="none".
+  // Suppress the model's reasoning phase when requested; Inkling 2 uses "none", Qwen 4 uses "off".
   if (!THINK) {
     if (MODEL_FAMILY === "inkling2") req.reasoning_effort = "none";
-    else req.chat_template_kwargs = { enable_thinking: false };
+    else if (MODEL_FAMILY === "qwen4") {
+      req.reasoning_effort = "off";
+      req.chat_template_kwargs = { enable_thinking: false, reasoning_effort: "off" };
+    } else req.chat_template_kwargs = { enable_thinking: false };
+  } else if (MODEL_FAMILY === "qwen4") {
+    req.chat_template_kwargs = {
+      preserve_thinking: true,
+      reasoning_effort: req.reasoning_effort || "xhigh",
+    };
   }
   return { req, proxyTools, toolNames, toolNameMap };
 }

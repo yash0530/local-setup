@@ -119,10 +119,11 @@ reasoning delivers thin answers at real latency cost.
 
 | Config | Warm follow-up | Decode (2K / T2) | Deepest verified recall | Tier 4 Coding (`xhigh`) |
 |---|---|---|---|---|
-| **ornith35** (`oMLX 0.8.1`, MTP, TF32=1, Nov 2026) | **0.61 s** (`91–99%` cached) | **103.6 / 86.9 t/s** | **8/8 files** (`30.85 GB` wired, `472s`) | **5/5 + T6 PASS** (`697 s`, `0` timeouts) |
-| **inkling2** (`oQ3e-mtp`, `oMLX 0.8.1`, DSpark, `TF32=0`, Nov 2026) | `3.98 s` (`87–99%` cached) | `65.8 / 30.2 t/s` | **8/8 files** (`40.5 GB` wired, `file1` `3/3`) | **5/5 + T6 PASS** (`3,953 s`) |
-| **daisyrose27** (`oQ4e-mtp`, `oMLX 0.8.1`, MTP, Nov 2026) | `1.76 s` (`93–99%` cached) | `45.2 / 31.3 t/s` | `5/6 files` (`36.8 GB` wired, T6 timeout) | **5/5 + T6 PASS** (`2,481 s`, `0` timeouts) |
-| **splash4** (`LM Studio Splash 1.3.0`, DFlash2) | **1.01 s** (`91–99%` cached) | `73.7 / 44.3 t/s` | **227,078** tok (`44.8 GB`, Sep 2026) / `5/6` (`xhigh`, Nov 2026) | `4/5 + T6 PASS` (`3,527 s`) |
+| **qwen4 (`oQ6e-mtp`)** (`oMLX 0.8.5`, SSD-PLE + MTP `fixed2` + `a8_pf`, Dec 2026) | **0.53 s** (`94.5%` cached) | **97.3 / 70.5 t/s** | **8/8 files** + **256K** `3/3` (`46.0 GB` wired; `ctx 204800` safe cap) | **#1 (`34.0/40`)** Blind T6 + **5/5** (`881 s`) |
+| *Retired Nov 2026:* **ornith35** (`oMLX 0.8.1`, MTP, TF32=1) | 0.61 s | 103.6 / 86.9 t/s | 8/8 files (`30.85 GB`) | 30.0– (superseded by Qwen4) |
+| *Retired Nov 2026:* **inkling2** (`oQ3e-mtp`, DSpark, `TF32=0`) | 3.98 s | 65.8 / 30.2 t/s | 8/8 files (`40.5 GB`) | 5/5 + T6 PASS (`3,953 s`) |
+| *Retired Nov 2026:* **daisyrose27** (`oQ4e-mtp`) | 1.76 s | 45.2 / 31.3 t/s | 5/6 files (`36.8 GB`) | 28.0/40 Blind T6 |
+| *Retired Nov 2026:* **splash4** (`LM Studio Splash 1.3.0`, DFlash2) | 1.01 s | 73.7 / 44.3 t/s | 227,078 tok | 30.0/40 Blind T6 (`4/5`) |
 | gguf5 (llama.cpp, MTP n=2; removed 2026-10-01) | ~8 s | ~13–20 t/s | 158,766 tokens | — |
 
-A new model should beat or clearly complement these rows before replacing them. Remember from Nov 2026 findings: keep `hot_cache_max_size` <= `2GB` on oMLX for high-KV-footprint models (like Inkling 2's 48-visit unbounded cache) and `turboquant_kv_enabled: false`; always check `MLX_ENABLE_TF32=0` parity on M5 before adopting native NVFP4/MXFP8 checkpoints.
+A new model should clearly beat the **`qwen4 (oQ6e-mtp)`** row before replacing it. Remember from Nov–Dec 2026 findings: keep `hot_cache_max_size` <= `2GB` on oMLX, `turboquant_kv_enabled: false` (BF16 KV — `affine8` saved 0 GB on Qwen4's 10-layer Sparse KV), `qwen4_ple_ssd_offload: true` + `mtp_fixed_depth: 2` + `a8_prefill_enabled: true` for Qwen4-MoE, and `204800` max context on 64 GB so peak wired stays safely below `45.5 GB`.
