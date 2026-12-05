@@ -1,68 +1,64 @@
-# Local Chat, Deep Research & Hermes Agent Setup (`oMLX` + `Qwen4-35B-A3B oQ4e-mtp`)
+# Local Chat, Web Research & Hermes Agent Guide (`oMLX` + `Qwen4`)
 
-Empirically tuned from [M5-Bench `v1.0.0`](https://github.com/yash0530/M5-Bench) on Apple M5 Pro (`64 GB` UMA, `50.0 GiB` Metal cap):
-- **Default local quant:** `qwen4-35b-a3b-oq4e-mtp` (`10/20` Pass@1, `96.8 tok/s` median decode, `300K` max healthy context, `8` purge-free concurrent subagents at `--hot-cache-max-size 8GB`, `0 MB` swap, `0` kernel panics).
-- **Safe context default:** `262144` (`256K` high-throughput default; `LLM_QWEN4_CTX=307200` pushes up to `300K`).
+Your Mac has **three ready-to-use local chat interfaces** backed by one shared `oMLX` inference server (`llm-serve start`), so coding (`claude local`), browser chat (`/admin/chat`), and personal assistant workflows (`Hermes Agent`) share the same resident weights and prefix cache.
 
 ---
 
-## 1. Option A — Built-In `oMLX` Web Chat UI (Zero Extra Apps)
+## 1. Which UI Should I Open?
 
-When `llm-serve start` is running (`omlx-cli serve` without `--headless`):
+| Interface | How to Launch | URL / Mode | Best For |
+|---|---|---|---|
+| **Hermes Web Dashboard** *(richest UI)* | `llm-serve start && hermes dashboard` | `http://127.0.0.1:9119` (`--stop`, `--status`) | Full chat UI, web research, tool cards, sessions, config, skills, memory |
+| **Hermes Modern TUI** | `llm-serve start && hermes --tui` | Terminal full-screen UI | Fast keyboard chat (`hermes -c` resumes, `hermes sessions browse` picks history) |
+| **`oMLX` Built-In Web Chat** | `llm-serve start` | `http://127.0.0.1:8089/admin/chat` | Lightweight zero-extra-process browser chat + live cache telemetry at `/admin/dashboard` |
+| **Claude Code Local** | `llm-serve start && claude local` | CLI coding agent (`--think xhigh\|high\|low\|off`) | Agentic coding inside repositories |
 
-```bash
-llm-serve start
-open http://127.0.0.1:8089/admin/chat
-```
-
-- **Web Chat:** `http://127.0.0.1:8089/admin/chat` (Markdown + KaTeX rendering, MCP `/v1/mcp/*`, DuckDuckGo/Brave `/v1/web/*` search).
-- **Telemetry Dashboard:** `http://127.0.0.1:8089/admin/dashboard` (hot/SSD cache hit rates, active wired footprint, memory pressure).
+*(Optional native macOS Desktop `.app` source also lives in `~/.hermes/hermes-agent/apps/desktop` if you ever want a standalone Dock bundle.)*
 
 > Why not LM Studio? LM Studio `0.4.26+4` (`mlx_vlm==0.8.0`) does not support `qwen4_moe` or `trust_remote_code=true`, so it cannot load the Qwen4-35B-A3B `oQe` checkpoints.
 
 ---
 
-## 2. Option B — Hermes Agent (`v0.23.6` Local Personal Assistant)
+## 2. How Hermes Agent (`v0.23.6`) Is Configured
 
-Hermes Agent (`~/.hermes/`, binary `~/.local/bin/hermes`) is pre-configured to talk directly to `oMLX`:
+Hermes (`~/.hermes/`, CLI `~/.local/bin/hermes`) runs in its own isolated Python `3.14.9` + Node environment:
 
 - **Endpoint & Model (`~/.hermes/config.yaml`):**
   - `model.default: "qwen4"`
   - `model.provider: "omlx"` (`base_url: "http://127.0.0.1:8089/v1"`)
-  - `model.context_length: 262144`
+  - `model.context_length: 262144` (or updated alongside `llm-serve` if `M5-Bench v2.0` selects a higher quant)
   - `providers.omlx.extra_body`: `temperature: 1.0`, `top_p: 0.95`, `top_k: 20`, `chat_template_kwargs.preserve_thinking: true`
-  - `agent.reasoning_effort: "xhigh"` (override with `--reasoning high` or `/reasoning low` per session)
+  - `agent.reasoning_effort: "xhigh"` (use `--reasoning high` or `/reasoning low` for faster replies)
+- **Web Research (`~/.hermes/.env`, `chmod 600`):**
+  - `BRAVE_SEARCH_API_KEY` (copied from `~/.config/local-llm/brave_api_key`, outside git) + built-in keyless `ddgs` + `web_extract`.
+- **Approval Safety:** Human confirmation stays on for shell execution and protected agent instruction files (`AGENTS.md`, `CLAUDE.md`, `SOUL.md`). Never pass `--yolo` when processing untrusted web pages or emails.
 
-### Daily Usage
+---
 
-```bash
-llm-serve start          # starts oMLX on :8089 (+ /admin/chat) & Anthropic proxy on :8790
-hermes                   # interactive local TUI with web research, tools & session memory
-hermes chat --oneshot -q "Research latest Apple MLX paged KV changes and summarize"
-# Or web dashboard / gateway:
-hermes gateway run
-```
-
-Stop the local stack when done to free RAM (`~24–38 GB` wired when active):
+## 3. Daily Commands
 
 ```bash
-llm-serve stop
+llm-serve start                 # Start oMLX (:8089 + /admin/chat) & Anthropic proxy (:8790)
+hermes dashboard                # Launch Hermes Web UI at http://127.0.0.1:9119
+hermes --tui --reasoning high   # Snappy full-screen terminal UI
+hermes chat -q "..." --oneshot  # Single headless research query
+hermes -c                       # Resume latest conversation
+hermes dashboard --stop         # Stop Hermes Web UI
+llm-serve stop                  # Stop oMLX & free wired unified RAM
 ```
 
 ---
 
-## 3. Enabling Web Research & Read/Draft-Only Email Access Safely
+## 4. Safe Email Access (**Read + Draft Only — Never Send/Delete**)
 
-### Web Research
-Hermes includes built-in `web_search` (`ddgs` keyless fallback + `BRAVE_SEARCH_API_KEY`) and `web_extract` (`web` toolset). `~/.hermes/.env` holds local search API tokens outside git (`chmod 600 ~/.hermes/.env`). **Never commit API keys or `.env` files.**
+To avoid prompt-injection risk from untrusted incoming emails, expose **read + create-draft ONLY** (never expose `send` or `delete`):
 
-### Safe Email Integration (**Read & Draft Only — No Send/Delete**)
-Because local models can suffer prompt injection from untrusted incoming emails, expose **read + create-draft ONLY** (never auto-send or delete):
-
-1. **Option 1 — Apple Mail (macOS native, read + draft only):**
-   Add an Apple Mail MCP server in `~/.hermes/config.yaml` under `mcp_servers:` (or a tiny local stdio MCP wrapper using `osascript` that exposes *only* `search_inbox`, `read_message`, and `create_draft` — omitting `send` / `delete` entirely). Keep terminal approval prompts enabled (`--yolo` off) whenever Hermes asks to run scripts or external writes.
-2. **Option 2 — Gmail API (OAuth `gmail.readonly` + `gmail.compose` only):**
-   Connect a stdio Gmail MCP server under `mcp_servers:` in `~/.hermes/config.yaml` scoped strictly to:
-   - `https://www.googleapis.com/auth/gmail.readonly`
-   - `https://www.googleapis.com/auth/gmail.compose` (drafts only; omit `gmail.send` and `gmail.modify`/delete)
-   And restrict Hermes toolset in `config.yaml` or `--toolsets` when triaging untrusted mail (`hermes chat -t web,gmail_mcp` with human approval enabled).
+1. **Gmail MCP (under `mcp_servers:` in `~/.hermes/config.yaml`):**
+   Use OAuth scopes `https://www.googleapis.com/auth/gmail.readonly` and `https://www.googleapis.com/auth/gmail.compose` ONLY (omit `gmail.send` and `gmail.modify`).
+2. **Apple Mail MCP (macOS native):**
+   Wrap only `list_inbox`, `read_message`, and `create_draft` via AppleScript; keep `send` and `delete` unimplemented.
+3. **Locked-down email session:**
+   ```bash
+   hermes --tui -t web,mcp_gmail
+   ```
+   Omitting the `terminal` toolset ensures an untrusted email body can never trigger local shell commands.
