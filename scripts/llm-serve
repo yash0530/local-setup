@@ -369,7 +369,7 @@ EOF
   },
   "cache": {
     "paged_ssd_cache_dir": "${OMLX_CACHE}",
-    "paged_ssd_cache_max_size": "100GB",
+    "paged_ssd_cache_max_size": "64GB",
     "hot_cache_max_size": "8GB",
     "hot_cache_write_through": false
   }
@@ -385,7 +385,7 @@ EOF
     --no-hf-cache \
     --memory-guard-gb 46 \
     --paged-ssd-cache-dir "$OMLX_CACHE" \
-    --paged-ssd-cache-max-size 100GB \
+    --paged-ssd-cache-max-size 64GB \
     --hot-cache-max-size 8GB \
     --max-concurrent-requests 8 \
     --log-level info >"$SERVER_LOG" 2>&1 &
