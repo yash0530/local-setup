@@ -8,12 +8,15 @@ Your Mac has **three ready-to-use local chat interfaces** backed by one shared `
 
 | Interface | How to Launch | URL / Mode | Best For |
 |---|---|---|---|
-| **Hermes Web Dashboard** *(richest UI)* | `llm-serve start && hermes dashboard` | `http://127.0.0.1:9119` (`--stop`, `--status`) | Full chat UI, web research, tool cards, sessions, config, skills, memory |
+| **Hermes Desktop *(Primary GUI)*** | `hermes desktop --skip-build` *(or open `Hermes.app`)* | Native macOS window | ChatGPT/Claude-class native window, streaming tool output, side-by-side preview pane, file browser, approvals, voice, shared `~/.hermes/` memory & skills |
 | **Hermes Modern TUI** | `llm-serve start && hermes --tui` | Terminal full-screen UI | Fast keyboard chat (`hermes -c` resumes, `hermes sessions browse` picks history) |
 | **`oMLX` Built-In Web Chat** | `llm-serve start` | `http://127.0.0.1:8089/admin/chat` | Lightweight zero-extra-process browser chat + live cache telemetry at `/admin/dashboard` |
 | **Claude Code Local** | `llm-serve start && claude local` | CLI coding agent (`--think xhigh\|high\|low\|off`) | Agentic coding inside repositories |
+| **Hermes Admin Dashboard** | `hermes dashboard` | `http://127.0.0.1:9119` (`--stop`, `--status`) | Lightweight admin/ops console (sessions, logs, cron, config) with a CLI-style chat box |
 
-*(Optional native macOS Desktop `.app` source also lives in `~/.hermes/hermes-agent/apps/desktop` if you ever want a standalone Dock bundle.)*
+- **Native macOS bundle path:** `~/.hermes/hermes-agent/apps/desktop/release/mac-arm64/Hermes.app`
+- **Instant relaunch:** `hermes desktop --skip-build` skips rebuilds when nothing changed (`--force-build` rebuilds after `hermes update`).
+- **Keep macOS permissions across rebuilds:** `hermes desktop --setup-tcc-identity` anchors macOS TCC permissions (Files/Folders, Accessibility, etc.) to a local login-keychain signing identity.
 
 > Why not LM Studio? LM Studio `0.4.26+4` (`mlx_vlm==0.8.0`) does not support `qwen4_moe` or `trust_remote_code=true`, so it cannot load the Qwen4-35B-A3B `oQe` checkpoints.
 
@@ -39,11 +42,11 @@ Hermes (`~/.hermes/`, CLI `~/.local/bin/hermes`) runs in its own isolated Python
 
 ```bash
 llm-serve start                 # Start oMLX (:8089 + /admin/chat) & Anthropic proxy (:8790)
-hermes dashboard                # Launch Hermes Web UI at http://127.0.0.1:9119
+hermes desktop --skip-build     # Launch native macOS Hermes Desktop GUI immediately
 hermes --tui --reasoning high   # Snappy full-screen terminal UI
 hermes chat -q "..." --oneshot  # Single headless research query
 hermes -c                       # Resume latest conversation
-hermes dashboard --stop         # Stop Hermes Web UI
+hermes dashboard                # Lightweight admin console on http://127.0.0.1:9119 (--stop to quit)
 llm-serve stop                  # Stop oMLX & free wired unified RAM
 ```
 
