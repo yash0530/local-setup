@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # llm-serve — start/stop the local Qwen4 LLM stack (oMLX v0.8.5 + Anthropic proxy).
 #
-#   llm-serve start [qwen4]     Qwen4-35B-A3B oQ6e-mtp on oMLX v0.8.5 + MTP + SSD-PLE (default)
+#   llm-serve start [qwen4]     Qwen4-35B-A3B oQ4e-mtp on oMLX v0.8.5 + MTP + SSD-PLE (default)
 #   llm-serve stop              stop everything
 #   llm-serve status            what's running, and whether it answers
 #   llm-serve restart [model]   stop then start
@@ -65,15 +65,15 @@ model_family() {
 model_dir() {
   local base="${LLM_MODELS_DIR:-${HOME}/Models}"
   case "$1" in
-    qwen4) echo "${base}/qwen4-35b-a3b-oq6e-mtp" ;;
+    qwen4) echo "${base}/qwen4-35b-a3b-oq4e-mtp" ;;
     *) return 1 ;;
   esac
 }
 
 model_ctx() {
   case "$1" in
-    qwen4) echo "${LLM_QWEN4_CTX:-${LLM_CTX:-204800}}" ;;
-    *) echo "${LLM_CTX:-204800}" ;;
+    qwen4) echo "${LLM_QWEN4_CTX:-${LLM_CTX:-262144}}" ;;
+    *) echo "${LLM_CTX:-262144}" ;;
   esac
 }
 
@@ -370,7 +370,7 @@ EOF
   "cache": {
     "paged_ssd_cache_dir": "${OMLX_CACHE}",
     "paged_ssd_cache_max_size": "40GB",
-    "hot_cache_max_size": "2GB",
+    "hot_cache_max_size": "8GB",
     "hot_cache_write_through": true
   }
 }
@@ -383,13 +383,12 @@ EOF
     --host 127.0.0.1 \
     --port "$LLAMA_PORT" \
     --no-hf-cache \
-    --headless \
     --memory-guard-gb 46 \
     --paged-ssd-cache-dir "$OMLX_CACHE" \
     --paged-ssd-cache-max-size 40GB \
-    --hot-cache-max-size 2GB \
+    --hot-cache-max-size 8GB \
     --hot-cache-write-through \
-    --max-concurrent-requests 2 \
+    --max-concurrent-requests 8 \
     --log-level info >"$SERVER_LOG" 2>&1 &
   echo $! >"$SERVER_PID"
   write_state_metadata "$model"
@@ -400,7 +399,7 @@ EOF
       "http://127.0.0.1:${LLAMA_PORT}/v1/models/${model}/load" >/dev/null 2>&1; then
     echo "  warning: explicit preload returned non-zero (model will lazy-load on first request)" >&2
   fi
-  echo "  oMLX up on http://127.0.0.1:${LLAMA_PORT}  (OpenAI API, model=${model})"
+  echo "  oMLX up on http://127.0.0.1:${LLAMA_PORT}  (OpenAI API + Web UI: http://127.0.0.1:${LLAMA_PORT}/admin/chat, model=${model})"
 }
 
 cmd_start() {
