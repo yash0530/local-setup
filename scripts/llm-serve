@@ -376,14 +376,24 @@ EOF
 }
 EOF
 
-  echo "starting ${fam}-${model} (oMLX v0.8.5, ctx ${ctx})"
+  local wired_mb mem_guard
+  wired_mb="$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 51200)"
+  if [ -n "${LLM_MEMORY_GUARD_GB:-}" ]; then
+    mem_guard="$LLM_MEMORY_GUARD_GB"
+  elif [ "$wired_mb" -ge 53248 ] 2>/dev/null; then
+    mem_guard=49
+  else
+    mem_guard=46
+  fi
+
+  echo "starting ${fam}-${model} (oMLX v0.8.5, ctx ${ctx}, guard ${mem_guard}GB)"
   detach "$omlx_cli" serve \
     --model-dir "$OMLX_MODELS" \
     --base-path "$OMLX_BASE" \
     --host 127.0.0.1 \
     --port "$LLAMA_PORT" \
     --no-hf-cache \
-    --memory-guard-gb 46 \
+    --memory-guard-gb "$mem_guard" \
     --paged-ssd-cache-dir "$OMLX_CACHE" \
     --paged-ssd-cache-max-size 64GB \
     --hot-cache-max-size 8GB \
