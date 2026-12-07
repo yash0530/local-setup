@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# qwen-cli [qwen4] [--think off|low|high|xhigh]
+# qwen-cli [q6|q5] [--think off|low|high|xhigh]
 #
-# Interactive terminal chat on the local Qwen4-35B-A3B model via oMLX v0.8.5.
+# Interactive terminal chat on the local Qwen4-35B-A3B model (q6=oQ6e default, q5=oQ5e) via oMLX v0.8.5.
 # Type /clear to reset context, /exit or Ctrl-C to quit.
 set -euo pipefail
 
@@ -9,10 +9,11 @@ WANT_MODEL=""
 THINK="xhigh"
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    qwen4|qwen4_35b|qwen4-35b|qwen4_35b_a3b|qwen|local) WANT_MODEL="qwen4"; shift ;;
+    q6|oq6|oq6e|qwen4-q6|qwen4_q6|qwen4|qwen4_35b|qwen4-35b|qwen4_35b_a3b|qwen|local) WANT_MODEL="q6"; shift ;;
+    q5|oq5|oq5e|qwen4-q5|qwen4_q5)                                                   WANT_MODEL="q5"; shift ;;
     --think)                                           THINK="${2:-xhigh}"; shift 2 ;;
     -h|--help)
-      echo "usage: qwen-cli [qwen4] [--think off|low|high|xhigh]"
+      echo "usage: qwen-cli [q6|q5] [--think off|low|high|xhigh]"
       exit 0 ;;
     *) echo "qwen-cli: unknown arg '$1'" >&2; exit 1 ;;
   esac

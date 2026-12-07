@@ -6,7 +6,7 @@
 #
 #   qwen-code                          interactive session on the local model
 #   qwen-code -p "fix the lint"        headless one-shot
-#   qwen-code --model qwen4 -p "..."   start Qwen4-35B-A3B (sole configured local model)
+#   qwen-code --model q6|q5 -p "..."  start/switch Qwen4-35B-A3B (q6 default, or q5)
 #   qwen-code --think low -p "..."     reasoning effort (default xhigh)
 #
 # Every other argument is passed through to `claude` untouched.

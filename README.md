@@ -75,10 +75,10 @@ source ~/.zshrc
 runs `claude --dangerously-skip-permissions` on your Pro subscription.
 
 ```bash
-claude                                           # Pro subscription
-claude open_router [ox_alpha|<model_id>]         # OpenRouter (default stealth/ox-alpha)
-claude local [qwen4] [--think xhigh|high|low|off] # Qwen4-35B-A3B (oQ4e-mtp) on oMLX v0.8.5 (default local)
-claude subagent                                  # Pro + the opt-in local-qwen delegation subagent
+claude                                            # Pro subscription
+claude open_router [ox_alpha|<model_id>]          # OpenRouter (default stealth/ox-alpha)
+claude local [q6|q5] [--think xhigh|high|low|off] # Qwen4-35B-A3B (oQ6e default, oQ5e optional) on oMLX v0.8.5
+claude subagent                                   # Pro + the opt-in local-qwen delegation subagent
 ```
 
 `claude local` uses `oMLX v0.8.5` (`--think xhigh` default; accepts `off|low|high|xhigh`, with `med`->`high`, `max`->`xhigh`, `min`->`low`, `none`->`off`). Every branch forwards `"$@"`, so `claude -p "..."` and `claude local --resume` work.
@@ -99,16 +99,16 @@ alias claude_resume_logs="claude-resume logs"
 
 ### 3.4 Local LLM commands
 ```bash
-llm-serve start [qwen4]     # loads Qwen4-35B-A3B (oQ4e-mtp) on oMLX v0.8.5 + proxy + /admin/chat UI
+llm-serve start [q6|q5]     # q6 = oQ6e-mtp (default), q5 = oQ5e-mtp on oMLX v0.8.5 + proxy + /admin/chat
 llm-serve stop | status | which | logs [server|proxy]
-llm-serve restart [qwen4]   # full restart (reloads weights)
+llm-serve restart [q6|q5]   # full restart (reloads weights)
 llm-serve restart-proxy     # reload just the proxy, model stays resident
 
-qwen "explain this regex"   # one-shot prompt against the resident model
-qwen-cli [qwen4]            # interactive terminal chat (REPL on oMLX)
+qwen "explain this regex"   # one-shot prompt against the active model
+qwen-cli [q6|q5]            # interactive terminal chat (REPL on oMLX)
 
 # aliases
-llm_start / llm_stop / llm_status / llm_logs
+llm_start / llm_q6 / llm_q5 / llm_stop / llm_status / llm_logs
 claude_local / qwen_chat
 ```
 
@@ -160,30 +160,32 @@ The auto-resume daemon runs silently in the background via `launchd` (`com.user.
 
 ## 5. Local LLM Setup (`Qwen4-35B-A3B` on `oMLX v0.8.5`)
 
-Sole winning local configuration on M5 Pro 64 GB (`50.0 GiB` Metal wired cap), selected from M5-Bench `v1.0.0` (`oQ4e`/`oQ5e`/`oQ6e`/`oQ8e` across concurrency, context, and 20-task agentic coding):
+Tuned dual-quant setup on M5 Pro 64 GB (`52.0 GiB` Metal wired cap, `iogpu.wired_limit_mb=53248`, `49 GB` guard, `64 GB` overflow-only paged SSD cache), selected from **M5-Bench `v2.0`** unconfounded evaluation (`oQ4e`/`oQ5e`/`oQ6e`/`oQ8e` across concurrency, context, quant fidelity, and 40-task × 2-trial agentic coding):
 
-| CLI Flag (`claude local ...`) | `llm-serve` alias | Model & Engine | Warm TTFT | Decode (Median / N=8) | Context Verified | M5-Bench Agentic (`xhigh`) |
+| CLI Flag (`claude local ...`) | `llm-serve` alias | Model & Engine | Disk / Resident | Warm TTFT / Decode | Context Verified | M5-Bench `v2.0` Agentic |
 |---|---|---|---:|---:|---|---|
-| `(default)` or `qwen4` | `qwen4` | `mlx-community/Qwen4-35B-A3B-oQ4e-mtp` (`oMLX v0.8.5`, SSD-PLE + MTP `fixed2` + `a8_prefill`, BF16 KV, `8GB` hot cache, `N=8`) | **0.53 s** | **96.8 / 78.8 agg t/s** | **300K** `3/3` recall (`45.15 GB` wired, `0 MB` swap; `256K` comfort default) | **#1 (`10/20`, 50.0%)** + **8** purge-free subagents |
+| `(default)` or `q6` | `q6` (API id `qwen4`) | `Qwen4-35B-A3B-oQ6e-mtp` (`oMLX v0.8.5`, SSD-PLE + MTP `fixed2` + `a8_prefill`, BF16 KV, `8GB` hot cache, `N=8`) | `45G` / `30.8 GB` | **0.55 s** / **84.3 tok/s** | **256K** (`48.09 GB` wired), rock-solid **4 × 128K** concurrent/staggered | **#1 (`63/80`, 78.8%, `Pass^2 72.5%`)** |
+| `q5` | `q5` (API id `qwen4`) | `Qwen4-35B-A3B-oQ5e-mtp` (`oMLX v0.8.5`, SSD-PLE + MTP `fixed2` + `a8_prefill`, BF16 KV, `8GB` hot cache, `N=8`) | `39G` / `26.5 GB` | **0.52 s** / **87.8 tok/s** | **256K** (`43.38 GB` wired, ~`5.6 GB` headroom), **8 × 64K** staggered (`100%` hit, `0 MB` swap) | **#3 (`60/80`, 75.0%, `Pass@2 90.0%`)** |
 
-Thinking defaults to `xhigh` everywhere (`LLM_EFFORT`, `--think`); `--think off|low|high|xhigh` trades depth for latency dynamically through the proxy. Web chat UI is live whenever running at **`http://127.0.0.1:8089/admin/chat`** (`/admin/dashboard` for telemetry).
+Thinking defaults to `xhigh` everywhere (`LLM_EFFORT`, `--think`); `--think off|low|high|xhigh` trades depth for latency dynamically through the proxy. Web chat UI is live whenever running at **`http://127.0.0.1:8089/admin/chat`** (`/admin/dashboard` for telemetry). Switching between `q6` and `q5` via `llm-serve start q5` / `llm-serve start q6` (`llm_q5` / `llm_q6`) automatically switches **Hermes**, **`claude local`**, **`qwen`**, and **`/admin/chat`** with zero client config edits while keeping isolated per-quant SSD caches (`omlx-cache/q6`, `omlx-cache/q5`).
 
 The local model is wired into **Claude Code Local**, **`oMLX /admin/chat`**, and **Hermes Agent** (`~/.hermes/config.yaml`, see [HERMES_SETUP.md](docs/HERMES_SETUP.md)). Antigravity Desktop App 2.0 (`agy`) has no native local OpenAI/oMLX provider setting (only its Python SDK, Skills, or MCP), and Kiro's MCP integration stays clean (`{}`). Full integration guide: **[LOCAL_LLM_HARNESS.md](LOCAL_LLM_HARNESS.md)**.
 
 ```bash
-llm-serve start                    # load Qwen4-35B-A3B (oQ4e-mtp) + Anthropic proxy + /admin/chat
+llm-serve start                    # load q6 (oQ6e-mtp default) + Anthropic proxy + /admin/chat
+llm-serve start q5                 # switch to q5 (oQ5e-mtp) for extra RAM headroom
 qwen "explain this regex"          # one-shot, from your shell or a Bash call
 claude local                       # Claude Code running 100% on local Qwen4 (--think xhigh)
-claude local --think low           # faster minimal thinking
+claude local q5 --think high       # switch to q5 + high reasoning effort
 ```
 
 `WebSearch` works on the local stack too: the proxy runs it itself (keyless DuckDuckGo by default). See [LOCAL_LLM_HARNESS.md §7](LOCAL_LLM_HARNESS.md).
 
 ### 5.1 Engine & weights (`oMLX v0.8.5`)
 
-- **Engine:** `/Applications/oMLX.app` (`v0.8.5` via `omlx-cli serve`, `--hot-cache-max-size 8GB`, `--max-concurrent-requests 8`, `qwen4_ple_ssd_offload: true`, `mtp_fixed_depth: 2`, `a8_prefill_enabled: true`, `turboquant_kv_enabled: false` BF16 KV).
-- **Weights:** `~/Models/qwen4-35b-a3b-oq4e-mtp` (`33 GiB` on disk, `22.40 GB` wired resident with read-only SSD-mmap of the 20.5B N-gram table — zero SSD write wear).
-- **Safe context window:** `oQ4e-mtp` runs cleanly up to **`300K`** (`300,426` tokens, `45.15 GB` wired, `0 MB` swap) and defaults to `256K` (`262144`; `LLM_QWEN4_CTX=307200` overrides up to `300K`). See [LOCAL_LLM_HARNESS.md §4](LOCAL_LLM_HARNESS.md).
+- **Engine:** `/Applications/oMLX.app` (`v0.8.5` via `omlx-cli serve`, `--hot-cache-max-size 8GB`, `--paged-ssd-cache-max-size 64GB` isolated per quant under `~/.local/state/local-llm/omlx-cache/<q6|q5>`, `--max-concurrent-requests 8`, `qwen4_ple_ssd_offload: true`, `mtp_fixed_depth: 2`, `a8_prefill_enabled: true`, `turboquant_kv_enabled: false` BF16 KV).
+- **Weights:** `~/Models/qwen4-35b-a3b-oq6e-mtp` (`45G` on disk, `30.8 GB` wired resident) and `~/Models/qwen4-35b-a3b-oq5e-mtp` (`39G` on disk, `26.5 GB` wired resident), both with read-only SSD-mmap of the 20.5B N-gram table.
+- **Safe context window:** Defaults to `256K` (`262144`; `LLM_QWEN4_CTX` overrides). `q6` excels at single deep `256K` tasks (`48.09 GB`) and up to `4 × 128K` agents; `q5` keeps `~5.6 GB` extra wired headroom at `256K` (`43.38 GB`) for rotating `4 × 256K` or `8 × 64K` staggered agents. See [LOCAL_LLM_HARNESS.md §4](LOCAL_LLM_HARNESS.md).
 
 ---
 

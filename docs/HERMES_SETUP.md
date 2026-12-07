@@ -27,11 +27,15 @@ Your Mac has **three ready-to-use local chat interfaces** backed by one shared `
 Hermes (`~/.hermes/`, CLI `~/.local/bin/hermes`) runs in its own isolated Python `3.14.9` + Node environment:
 
 - **Endpoint & Model (`~/.hermes/config.yaml`):**
-  - `model.default: "qwen4"`
+  - `model.default: "qwen4"` (shared upstream API ID so `llm-serve start q6` and `llm-serve start q5` both work with zero edits to `~/.hermes/config.yaml`)
   - `model.provider: "omlx"` (`base_url: "http://127.0.0.1:8089/v1"`)
-  - `model.context_length: 262144` (or updated alongside `llm-serve` if `M5-Bench v2.0` selects a higher quant)
+  - `model.context_length: 262144`
   - `providers.omlx.extra_body`: `temperature: 1.0`, `top_p: 0.95`, `top_k: 20`, `chat_template_kwargs.preserve_thinking: true`
   - `agent.reasoning_effort: "xhigh"` (use `--reasoning high` or `/reasoning low` for faster replies)
+- **Available Quant Checkpoints (`q6` vs `q5`):**
+  - **`q6` (`oQ6e-mtp`, default, `45G` disk):** #1 unconfounded M5-Bench `v2.0` coding accuracy (`63/80 = 78.8%`, `84.3 tok/s`), rock-solid up to `4 × 128K` concurrent/staggered agents and solo `256K` deep sessions.
+  - **`q5` (`oQ5e-mtp`, optional, `39G` disk):** `75.0%` coding (`87.8 tok/s`) with ~`4.7 GB` extra wired RAM headroom (`43.38 GB` at `256K` vs `48.09 GB` on `q6`) — ideal when rotating `4 × 256K` or `8 × 64K` staggered long-running subagents.
+  - Switching with `llm-serve start q5` or `llm-serve start q6` (`llm_q5` / `llm_q6`) automatically switches **Hermes Desktop**, **Hermes CLI**, **`/admin/chat`**, **`claude local`**, and **`qwen`**, while keeping each quant's `64GB` SSD spillover cache isolated (`~/.local/state/local-llm/omlx-cache/q5` and `.../q6`).
 - **Web Research (`~/.hermes/.env`, `chmod 600`):**
   - `BRAVE_SEARCH_API_KEY` (copied from `~/.config/local-llm/brave_api_key`, outside git) + built-in keyless `ddgs` + `web_extract`.
 - **Approval Safety:** Human confirmation stays on for shell execution and protected agent instruction files (`AGENTS.md`, `CLAUDE.md`, `SOUL.md`). Never pass `--yolo` when processing untrusted web pages or emails.
@@ -41,7 +45,9 @@ Hermes (`~/.hermes/`, CLI `~/.local/bin/hermes`) runs in its own isolated Python
 ## 3. Daily Commands
 
 ```bash
-llm-serve start                 # Start oMLX (:8089 + /admin/chat) & Anthropic proxy (:8790)
+llm-serve start                 # Start default q6 (oQ6e-mtp) on oMLX (:8089) + proxy (:8790)
+llm-serve start q5              # Switch live to q5 (oQ5e-mtp) — zero Hermes config edits
+llm-serve which                 # Show active checkpoint (q6 or q5)
 hermes desktop --skip-build     # Launch native macOS Hermes Desktop GUI immediately
 hermes --tui --reasoning high   # Snappy full-screen terminal UI
 hermes chat -q "..." --oneshot  # Single headless research query

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # llm-serve — start/stop the local Qwen4 LLM stack (oMLX v0.8.5 + Anthropic proxy).
 #
-#   llm-serve start [qwen4]     Qwen4-35B-A3B oQ4e-mtp on oMLX v0.8.5 + MTP + SSD-PLE (default)
+#   llm-serve start [q6|q5]     q6 = Qwen4-35B-A3B oQ6e-mtp (default), q5 = oQ5e-mtp
 #   llm-serve stop              stop everything
 #   llm-serve status            what's running, and whether it answers
-#   llm-serve restart [model]   stop then start
+#   llm-serve restart [q6|q5]   stop then start
 #   llm-serve restart-proxy     reload just the proxy (keeps the model resident)
 #   llm-serve logs [server|proxy]  tail a log
-#   llm-serve which             the currently-loaded model
+#   llm-serve which             the currently-loaded model (q6 or q5)
 
 set -euo pipefail
 
@@ -38,26 +38,27 @@ LLAMA_PORT="${LLAMA_PORT:-8089}"
 PROXY_PORT="${PROXY_PORT:-8790}"
 
 # --- model registry ------------------------------------------------------------
-MODEL_ALIASES="qwen4"
-DEFAULT_MODEL="qwen4"
+MODEL_ALIASES="q6 q5"
+DEFAULT_MODEL="q6"
 
 canonical_model() {
   case "$(echo "${1:-}" | tr 'A-Z' 'a-z')" in
-    ""|qwen4|qwen4_35b|qwen4-35b|qwen4_35b_a3b|qwen|local) echo "qwen4" ;;
+    ""|q6|oq6|oq6e|qwen4-q6|qwen4_q6|qwen4|qwen4_35b|qwen4-35b|qwen4_35b_a3b|qwen|local) echo "q6" ;;
+    q5|oq5|oq5e|qwen4-q5|qwen4_q5) echo "q5" ;;
     *) return 1 ;;
   esac
 }
 
 model_engine() {
   case "$1" in
-    qwen4) echo "omlx" ;;
+    q6|q5) echo "omlx" ;;
     *) return 1 ;;
   esac
 }
 
 model_family() {
   case "$1" in
-    qwen4) echo "qwen4" ;;
+    q6|q5) echo "qwen4" ;;
     *) echo "qwen4" ;;
   esac
 }
@@ -65,14 +66,15 @@ model_family() {
 model_dir() {
   local base="${LLM_MODELS_DIR:-${HOME}/Models}"
   case "$1" in
-    qwen4) echo "${base}/qwen4-35b-a3b-oq4e-mtp" ;;
+    q6) echo "${base}/qwen4-35b-a3b-oq6e-mtp" ;;
+    q5) echo "${base}/qwen4-35b-a3b-oq5e-mtp" ;;
     *) return 1 ;;
   esac
 }
 
 model_ctx() {
   case "$1" in
-    qwen4) echo "${LLM_QWEN4_CTX:-${LLM_CTX:-262144}}" ;;
+    q6|q5) echo "${LLM_QWEN4_CTX:-${LLM_CTX:-262144}}" ;;
     *) echo "${LLM_CTX:-262144}" ;;
   esac
 }
@@ -90,7 +92,8 @@ model_top_k() {
 }
 
 model_upstream_id() {
-  echo "$1"
+  # Keep shared upstream ID "qwen4" so Hermes, qwen, and proxy switch seamlessly between q6/q5.
+  echo "qwen4"
 }
 
 normalize_effort() { # <effort> <family>
@@ -171,9 +174,17 @@ reconcile() {
     argv="$(ps -o command= -p "$(cat "$SERVER_PID")" 2>/dev/null || true)"
     case "$argv" in
       *omlx*)
-        local link alias=""
+        local link target alias=""
         for link in "${OMLX_MODELS}/"*; do
-          [[ -e "$link" ]] && alias="$(basename "$link")" && break
+          if [[ -e "$link" ]]; then
+            target="$(readlink "$link" 2>/dev/null || true)"
+            case "$target" in
+              *oq5e*) alias="q5" ;;
+              *oq6e*) alias="q6" ;;
+              *)      alias="$(basename "$link")" ;;
+            esac
+            break
+          fi
         done
         if [[ -n "$alias" ]] && canonical_model "$alias" >/dev/null 2>&1; then
           write_state_metadata "$(canonical_model "$alias")"
@@ -313,7 +324,7 @@ start_proxy() {
 
 start_omlx_backend() {
   local model="$1"
-  local mdir fam ctx temp top_p top_k omlx_cli
+  local mdir fam upstream cache_dir ctx temp top_p top_k omlx_cli
   omlx_cli="$(find_omlx_cli)" || {
     echo "oMLX CLI not found (install oMLX.app v0.8.5+ to /Applications/oMLX.app)" >&2
     exit 1
@@ -324,20 +335,22 @@ start_omlx_backend() {
     exit 1
   fi
   fam="$(model_family "$model")"
+  upstream="$(model_upstream_id "$model")"
+  cache_dir="${OMLX_CACHE}/${model}"
   ctx="$(model_ctx "$model")"
   temp="$(model_temp "$model")"
   top_p="$(model_top_p "$model")"
   top_k="$(model_top_k "$model")"
 
   rm -rf "$OMLX_MODELS"
-  mkdir -p "$OMLX_MODELS" "$OMLX_BASE" "$OMLX_CACHE"
-  ln -sfn "$mdir" "${OMLX_MODELS}/${model}"
+  mkdir -p "$OMLX_MODELS" "$OMLX_BASE" "$cache_dir"
+  ln -sfn "$mdir" "${OMLX_MODELS}/${upstream}"
 
   cat >"${OMLX_BASE}/model_settings.json" <<EOF
 {
   "version": 1,
   "models": {
-    "${model}": {
+    "${upstream}": {
       "trust_remote_code": true,
       "qwen4_ple_ssd_offload": true,
       "mtp_enabled": true,
@@ -368,7 +381,7 @@ EOF
     "skip_api_key_verification": true
   },
   "cache": {
-    "paged_ssd_cache_dir": "${OMLX_CACHE}",
+    "paged_ssd_cache_dir": "${cache_dir}",
     "paged_ssd_cache_max_size": "64GB",
     "hot_cache_max_size": "8GB",
     "hot_cache_write_through": false
@@ -386,7 +399,7 @@ EOF
     mem_guard=46
   fi
 
-  echo "starting ${fam}-${model} (oMLX v0.8.5, ctx ${ctx}, guard ${mem_guard}GB)"
+  echo "starting ${fam}-${model} (api=${upstream}, oMLX v0.8.5, ctx ${ctx}, guard ${mem_guard}GB)"
   detach "$omlx_cli" serve \
     --model-dir "$OMLX_MODELS" \
     --base-path "$OMLX_BASE" \
@@ -394,7 +407,7 @@ EOF
     --port "$LLAMA_PORT" \
     --no-hf-cache \
     --memory-guard-gb "$mem_guard" \
-    --paged-ssd-cache-dir "$OMLX_CACHE" \
+    --paged-ssd-cache-dir "$cache_dir" \
     --paged-ssd-cache-max-size 64GB \
     --hot-cache-max-size 8GB \
     --max-concurrent-requests 8 \
@@ -403,12 +416,12 @@ EOF
   write_state_metadata "$model"
   wait_healthy || { stop_pidfile "$SERVER_PID" "omlx"; clear_state_metadata; exit 1; }
 
-  echo "  preloading ${model}..."
+  echo "  preloading ${model} (api=${upstream})..."
   if ! curl -sf --max-time 240 -X POST -H "Content-Type: application/json" -d '{}' \
-      "http://127.0.0.1:${LLAMA_PORT}/v1/models/${model}/load" >/dev/null 2>&1; then
+      "http://127.0.0.1:${LLAMA_PORT}/v1/models/${upstream}/load" >/dev/null 2>&1; then
     echo "  warning: explicit preload returned non-zero (model will lazy-load on first request)" >&2
   fi
-  echo "  oMLX up on http://127.0.0.1:${LLAMA_PORT}  (OpenAI API + Web UI: http://127.0.0.1:${LLAMA_PORT}/admin/chat, model=${model})"
+  echo "  oMLX up on http://127.0.0.1:${LLAMA_PORT}  (OpenAI API + Web UI: http://127.0.0.1:${LLAMA_PORT}/admin/chat, active=${model}, api=${upstream})"
 }
 
 cmd_start() {
