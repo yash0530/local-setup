@@ -93,11 +93,6 @@ alias sleep_ok="sudo pmset -a disablesleep 0"
 # Launch latest NFSMW: Rockport 2026 modded ISO in PCSX2
 alias nfsmw='open -a /Applications/PCSX2-v2.6.3.app --args -- "$HOME/Desktop/Games/NFSMW/build/NFSMW_latest.iso"'
 
-# Launch Gran Turismo 4 (PCSX2), 5 & 6 (RPCS3)
-alias gt4='open -a /Applications/PCSX2-v2.6.3.app --args -- "$HOME/Documents/PS2Games/Gran Turismo 4 (USA) (v2.00).iso"'
-alias gt5='open -a /Applications/RPCS3.app --args --no-gui --fullscreen "$HOME/Documents/PS3Games/Gran Turismo 5 (USA, Brazil) (En,Ja,Fr,Es,Pt) (v01.00)/PS3_GAME/USRDIR/EBOOT.BIN"'
-alias gt6='open -a /Applications/RPCS3.app --args --no-gui --fullscreen "$HOME/Documents/PS3Games/Gran Turismo 6 (USA, Canada) (En,Ja,Fr)/PS3_GAME/USRDIR/EBOOT.BIN"'
-
 # Kiro's post block must stay last in ~/.zshrc; if installing this snippet after Kiro,
 # move this line back to the bottom:
 #   [[ -f "${HOME}/Library/Application Support/kiro-cli/shell/zshrc.post.zsh" ]] && builtin source "${HOME}/Library/Application Support/kiro-cli/shell/zshrc.post.zsh"
