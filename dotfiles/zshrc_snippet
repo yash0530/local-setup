@@ -6,10 +6,10 @@ alias agy="agy --dangerously-skip-permissions"
 
 # Claude dispatcher. A function, not an alias, because it takes subcommands.
 # `command claude` bypasses it, so it does not recurse.
-#   claude                                            Pro subscription (default)
-#   claude open_router [ox_alpha|<model>]             OpenRouter (defaults to stealth/ox-alpha)
-#   claude local [q6|q5] [--think xhigh|high|low|off] Qwen4-35B-A3B (oQ6e default, oQ5e optional) via oMLX v0.8.5
-#   claude subagent                                   Pro + the opt-in local delegation subagent
+#   claude                                              Pro subscription (default)
+#   claude open_router [ox_alpha|<model>]               OpenRouter (defaults to stealth/ox-alpha)
+#   claude local [q6|omlx] [--think xhigh|high|low|off] Qwen4-35B-A3B (Splash v1.7.8 + DFlash2 default, oMLX fallback)
+#   claude subagent                                     Pro + the opt-in local delegation subagent
 # Every branch forwards "$@", so flags survive: `claude -p "..."`,
 # `claude local --resume`, and so on.
 claude() {
@@ -37,8 +37,8 @@ claude() {
       while true; do
         case "${1:-}" in
           --think) _think="${2:-xhigh}"; shift 2 ;;
-          q6|oq6|oq6e|qwen4-q6|qwen4_q6|qwen4|qwen4_35b|qwen4-35b|qwen4_35b_a3b|qwen) _model="q6"; shift ;;
-          q5|oq5|oq5e|qwen4-q5|qwen4_q5)                                             _model="q5"; shift ;;
+          q6|oq6|oq6e|qwen4-q6|qwen4_q6|qwen4|qwen4_35b|qwen4-35b|qwen4_35b_a3b|qwen|splash) _model="q6"; shift ;;
+          omlx|q6-omlx|omlx-q6)                                                              _model="omlx"; shift ;;
           *) break ;;
         esac
       done
@@ -49,7 +49,7 @@ claude() {
           -*|"") qwen-code --think "$_think" "$@" ;;
           *)
             echo "claude local: unknown model '$1'" >&2
-            echo "  expected: [q6|q5] [--think off|low|high|xhigh]" >&2
+            echo "  expected: [q6|omlx] [--think off|low|high|xhigh]" >&2
             echo "  (if this name looks right, run: source ~/.zshrc)" >&2
             return 1
             ;;
@@ -66,14 +66,14 @@ alias claude_resume="claude-resume"
 alias claude_resume_logs="claude-resume logs"
 
 # ------------------------------------------------------------------------------
-# Local LLM stack (Qwen4-35B-A3B oQ6e default / oQ5e optional via oMLX v0.8.5)
+# Local LLM stack (Qwen4-35B-A3B oQ6e-1207 on Splash v1.7.8 + DFlash2; oMLX fallback)
 # ------------------------------------------------------------------------------
 # ANTHROPIC_BASE_URL is deliberately NOT exported here: it would route plain `claude`
 # to the local model. It is scoped inside qwen-code only.
 
-alias llm_start="llm-serve start"          # q6 (oQ6e-mtp default)
+alias llm_start="llm-serve start"          # q6 (Splash v1.7.8 + DFlash2 on oQ6e-1207)
 alias llm_q6="llm-serve start q6"
-alias llm_q5="llm-serve start q5"
+alias llm_omlx="llm-serve start omlx"
 alias llm_stop="llm-serve stop"
 alias llm_status="llm-serve status"
 alias llm_logs="llm-serve logs"

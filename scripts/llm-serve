@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# llm-serve — start/stop the local Qwen4 LLM stack (oMLX v0.8.5 + Anthropic proxy).
+# llm-serve — start/stop the local Qwen4 LLM stack (Splash v1.7.8 + DFlash2 default, oMLX v0.8.6rc1 fallback).
 #
-#   llm-serve start [q6|q5]     q6 = Qwen4-35B-A3B oQ6e-mtp (default), q5 = oQ5e-mtp
+#   llm-serve start [q6|omlx]   q6 = Splash v1.7.8 + DFlash2 on oQ6e-1207 (default), omlx = oMLX fallback
 #   llm-serve stop              stop everything
 #   llm-serve status            what's running, and whether it answers
-#   llm-serve restart [q6|q5]   stop then start
+#   llm-serve restart [q6|omlx] stop then start
 #   llm-serve restart-proxy     reload just the proxy (keeps the model resident)
 #   llm-serve logs [server|proxy]  tail a log
-#   llm-serve which             the currently-loaded model (q6 or q5)
+#   llm-serve which             the currently-loaded profile (q6 or omlx)
 
 set -euo pipefail
 
@@ -33,32 +33,36 @@ BRAVE_KEY_FILE="${HOME}/.config/local-llm/brave_api_key"
 OMLX_BASE="${STATE_DIR}/omlx-base"
 OMLX_MODELS="${STATE_DIR}/omlx-models"
 OMLX_CACHE="${STATE_DIR}/omlx-cache"
+SPLASH_CACHE="${STATE_DIR}/splash-cache"
 
 LLAMA_PORT="${LLAMA_PORT:-8089}"
 PROXY_PORT="${PROXY_PORT:-8790}"
 
 # --- model registry ------------------------------------------------------------
-MODEL_ALIASES="q6 q5"
+MODEL_ALIASES="q6 omlx"
 DEFAULT_MODEL="q6"
 
 canonical_model() {
   case "$(echo "${1:-}" | tr 'A-Z' 'a-z')" in
-    ""|q6|oq6|oq6e|qwen4-q6|qwen4_q6|qwen4|qwen4_35b|qwen4-35b|qwen4_35b_a3b|qwen|local) echo "q6" ;;
-    q5|oq5|oq5e|qwen4-q5|qwen4_q5) echo "q5" ;;
+    ""|q6|oq6|oq6e|qwen4-q6|qwen4_q6|qwen4|qwen4_35b|qwen4-35b|qwen4_35b_a3b|qwen|local|splash)
+      if [[ "${LLM_ENGINE:-}" == "omlx" ]]; then echo "omlx"; else echo "q6"; fi
+      ;;
+    omlx|q6-omlx|omlx-q6) echo "omlx" ;;
     *) return 1 ;;
   esac
 }
 
 model_engine() {
   case "$1" in
-    q6|q5) echo "omlx" ;;
+    q6)   echo "splash" ;;
+    omlx) echo "omlx" ;;
     *) return 1 ;;
   esac
 }
 
 model_family() {
   case "$1" in
-    q6|q5) echo "qwen4" ;;
+    q6|omlx) echo "qwen4" ;;
     *) echo "qwen4" ;;
   esac
 }
@@ -66,15 +70,15 @@ model_family() {
 model_dir() {
   local base="${LLM_MODELS_DIR:-${HOME}/Models}"
   case "$1" in
-    q6) echo "${base}/qwen4-35b-a3b-oq6e-mtp" ;;
-    q5) echo "${base}/qwen4-35b-a3b-oq5e-mtp" ;;
+    q6)   echo "${base}/splash-oq6e-1207" ;;
+    omlx) echo "${base}/qwen4-35b-a3b-oq6e-mtp" ;;
     *) return 1 ;;
   esac
 }
 
 model_ctx() {
   case "$1" in
-    q6|q5) echo "${LLM_QWEN4_CTX:-${LLM_CTX:-262144}}" ;;
+    q6|omlx) echo "${LLM_QWEN4_CTX:-${LLM_CTX:-262144}}" ;;
     *) echo "${LLM_CTX:-262144}" ;;
   esac
 }
@@ -116,6 +120,18 @@ while [[ -L "$_self" ]]; do
 done
 SCRIPT_DIR="$(cd "$(dirname "$_self")" && pwd)"
 PROXY_JS="${SCRIPT_DIR}/llm-proxy.mjs"
+
+find_splash_cli() {
+  if [[ -n "${LLM_SPLASH_CLI:-}" && -x "${LLM_SPLASH_CLI}" ]]; then
+    echo "${LLM_SPLASH_CLI}"
+  elif [[ -x "/opt/homebrew/bin/splash" ]]; then
+    echo "/opt/homebrew/bin/splash"
+  elif command -v splash >/dev/null 2>&1; then
+    command -v splash
+  else
+    return 1
+  fi
+}
 
 find_omlx_cli() {
   if [[ -n "${LLM_OMLX_CLI:-}" && -x "${LLM_OMLX_CLI}" ]]; then
@@ -173,24 +189,11 @@ reconcile() {
     local argv
     argv="$(ps -o command= -p "$(cat "$SERVER_PID")" 2>/dev/null || true)"
     case "$argv" in
+      *splash*|*server.server*)
+        write_state_metadata "q6"
+        ;;
       *omlx*)
-        local link target alias=""
-        for link in "${OMLX_MODELS}/"*; do
-          if [[ -e "$link" ]]; then
-            target="$(readlink "$link" 2>/dev/null || true)"
-            case "$target" in
-              *oq5e*) alias="q5" ;;
-              *oq6e*) alias="q6" ;;
-              *)      alias="$(basename "$link")" ;;
-            esac
-            break
-          fi
-        done
-        if [[ -n "$alias" ]] && canonical_model "$alias" >/dev/null 2>&1; then
-          write_state_metadata "$(canonical_model "$alias")"
-        else
-          echo "omlx" >"$ENGINE_FILE"
-        fi
+        write_state_metadata "omlx"
         ;;
     esac
   fi
@@ -222,7 +225,7 @@ stop_pidfile() { # pidfile label
 
 port_in_use() { # port
   netstat -an -p tcp 2>/dev/null | awk -v suffix=".$1" '
-    NR > 2 && length($4) > length(suffix) &&
+    NR > 2 && $6 == "LISTEN" && length($4) > length(suffix) &&
     substr($4, length($4) - length(suffix) + 1) == suffix { found = 1 }
     END { exit !found }'
 }
@@ -236,7 +239,7 @@ wait_port_free() { # port
   done
   echo "  port $1 still held after 30s:" >&2
   netstat -an -p tcp 2>/dev/null | awk -v suffix=".$1" '
-    NR > 2 && length($4) > length(suffix) &&
+    NR > 2 && $6 == "LISTEN" && length($4) > length(suffix) &&
     substr($4, length($4) - length(suffix) + 1) == suffix' >&2
   return 1
 }
@@ -252,15 +255,14 @@ stop_server() {
 
   # Safety sweep if anything is still holding :LLAMA_PORT
   local stray
-  stray="$(lsof -nP -iTCP:"$LLAMA_PORT" -sTCP:LISTEN -t 2>/dev/null | head -1 || true)"
-  if [[ -n "$stray" ]]; then
+  for stray in $(lsof -nP -iTCP:"$LLAMA_PORT" -sTCP:LISTEN -t 2>/dev/null || true); do
     local s_cmd; s_cmd="$(ps -o command= -p "$stray" 2>/dev/null || true)"
-    if [[ "$s_cmd" == *omlx* || "$s_cmd" == *llama* ]]; then
+    if [[ "$s_cmd" == *omlx* || "$s_cmd" == *llama* || "$s_cmd" == *splash* || "$s_cmd" == *server.server* ]]; then
       echo "  stopping remaining listener on :${LLAMA_PORT} (pid $stray)"
       kill "$stray" 2>/dev/null || true
       sleep 1
     fi
-  fi
+  done
 }
 
 wait_healthy() {
@@ -320,6 +322,72 @@ start_proxy() {
     echo "  proxy failed to start — see $PROXY_LOG" >&2
     tail -10 "$PROXY_LOG" >&2
   fi
+}
+
+start_splash_backend() {
+  local model="$1"
+  local mdir draft_dir fam upstream ctx temp top_p top_k splash_cli max_mem disk_cache activations
+  local wired_mb default_mem
+  splash_cli="$(find_splash_cli)" || {
+    echo "Splash CLI not found (install with: brew install incoai/tap/splash)" >&2
+    exit 1
+  }
+  mdir="$(model_dir "$model")"
+  if [[ ! -d "$mdir" ]]; then
+    echo "Splash model dir missing: $mdir" >&2
+    exit 1
+  fi
+  draft_dir="${LLM_SPLASH_DRAFT_DIR:-${HOME}/Models/qwen4-35b-a3b-dflash2}"
+  if [[ ! -d "$draft_dir" ]]; then
+    echo "DFlash2 draft weights missing: $draft_dir" >&2
+    exit 1
+  fi
+
+  fam="$(model_family "$model")"
+  upstream="$(model_upstream_id "$model")"
+  ctx="$(model_ctx "$model")"
+  temp="$(model_temp "$model")"
+  top_p="$(model_top_p "$model")"
+  top_k="$(model_top_k "$model")"
+  wired_mb="$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 51200)"
+  if [ "$wired_mb" -ge 53248 ] 2>/dev/null; then
+    default_mem="40G"
+  else
+    default_mem="38G"
+  fi
+  max_mem="${LLM_SPLASH_MAX_MEMORY:-$default_mem}"
+  disk_cache="${LLM_SPLASH_DISK_CACHE:-64G}"
+  activations="${LLM_SPLASH_ACTIVATIONS:-auto}"
+
+  mkdir -p "$SPLASH_CACHE"
+  echo "starting ${fam}-${model} (Splash v1.7.8 + DFlash2, api=${upstream}, ctx ${ctx}, mem ${max_mem}, ssd ${disk_cache})"
+  detach "$splash_cli" serve \
+    --model "mlx-community/Qwen4-35B-A3B-oQ6e-mtp" \
+    --model-dir "$mdir" \
+    --served-model-name "$upstream" \
+    --announce-served-name \
+    --draft-model "$draft_dir" \
+    --offline \
+    --host 127.0.0.1 \
+    --port "$LLAMA_PORT" \
+    --max-memory "$max_mem" \
+    --max-context "$ctx" \
+    --max-concurrent-requests 8 \
+    --idle-release off \
+    --persistent-cache \
+    --cache-dir "$SPLASH_CACHE" \
+    --max-cache-disk "$disk_cache" \
+    --sampling-default "temperature=${temp}" \
+    --sampling-default "top_p=${top_p}" \
+    --sampling-default "top_k=${top_k}" \
+    --sampling-default "min_p=0.0" \
+    --default-reasoning-effort xhigh \
+    --strict-thinking \
+    --activations "$activations" >"$SERVER_LOG" 2>&1 &
+  echo $! >"$SERVER_PID"
+  write_state_metadata "$model"
+  wait_healthy || { stop_pidfile "$SERVER_PID" "splash"; clear_state_metadata; exit 1; }
+  echo "  Splash up on http://127.0.0.1:${LLAMA_PORT}  (OpenAI + Anthropic + Web UI: http://127.0.0.1:${LLAMA_PORT}/, model=${upstream} -> oQ6e-1207+DFlash2)"
 }
 
 start_omlx_backend() {
@@ -399,7 +467,7 @@ EOF
     mem_guard=46
   fi
 
-  echo "starting ${fam}-${model} (api=${upstream}, oMLX v0.8.5, ctx ${ctx}, guard ${mem_guard}GB)"
+  echo "starting ${fam}-${model} (api=${upstream}, oMLX v0.8.6rc1, ctx ${ctx}, guard ${mem_guard}GB)"
   detach "$omlx_cli" serve \
     --model-dir "$OMLX_MODELS" \
     --base-path "$OMLX_BASE" \
@@ -453,7 +521,8 @@ cmd_start() {
   wait_port_free "$LLAMA_PORT" || exit 1
 
   case "$eng" in
-    omlx) start_omlx_backend "$model" ;;
+    splash) start_splash_backend "$model" ;;
+    omlx)   start_omlx_backend "$model" ;;
     *) echo "unsupported engine '$eng'" >&2; exit 1 ;;
   esac
   start_proxy
@@ -476,8 +545,10 @@ cmd_status() {
   fam="$(cat "$FAMILY_FILE" 2>/dev/null || echo '-')"
   ctx="$(cat "$CTX_FILE" 2>/dev/null || echo '-')"
   if is_running "$SERVER_PID"; then
-    local rss
-    rss="$(ps -o rss= -p "$(cat "$SERVER_PID")" 2>/dev/null | awk '{printf "%.1f GB", $1/1048576}')"
+    local spid rss pids
+    spid="$(cat "$SERVER_PID")"
+    pids="$spid $(pgrep -P "$spid" 2>/dev/null | tr '\n' ' ' || true)"
+    rss="$(ps -o rss= -p $pids 2>/dev/null | awk '{s+=$1} END {printf "%.1f GB", s/1048576}')"
     printf "%-13s running   model=%s-%s  port=%s  ctx=%s  rss=%s\n" "$eng" "$fam" "$model" "$LLAMA_PORT" "$ctx" "${rss:-?}"
   else
     echo "model server  stopped"
